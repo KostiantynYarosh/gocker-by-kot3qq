@@ -210,7 +210,13 @@ func (m *Manager) Kill(ctx context.Context, idOrName string) error {
 	if err != nil {
 		return err
 	}
-	return m.runtime.KillContainer(ctx, c.ID)
+	if err := m.runtime.KillContainer(ctx, c.ID); err != nil {
+		return err
+	}
+	c.Status = types.StatusExited
+	c.FinishedAt = time.Now()
+	m.save(c)
+	return nil
 }
 
 // Remove deletes a stopped container and its data.

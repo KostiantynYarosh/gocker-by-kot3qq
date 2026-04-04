@@ -2,7 +2,6 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -12,7 +11,6 @@ import (
 	"github.com/wingocker/wingocker/pkg/container"
 	"github.com/wingocker/wingocker/pkg/image"
 	"github.com/wingocker/wingocker/pkg/network"
-	"github.com/wingocker/wingocker/pkg/runtime"
 	"github.com/wingocker/wingocker/pkg/types"
 	"github.com/wingocker/wingocker/pkg/volume"
 )
@@ -145,6 +143,20 @@ func (h *Handler) ContainerCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Convert Binds ("src:dst" or "src:dst:ro") to Mount entries.
+	var mounts []types.Mount
+	for _, bind := range body.HostConfig.Binds {
+		parts := splitN(bind, ':', 3)
+		if len(parts) < 2 {
+			continue
+		}
+		m := types.Mount{Source: parts[0], Destination: parts[1]}
+		if len(parts) == 3 && parts[2] == "ro" {
+			m.ReadOnly = true
+		}
+		mounts = append(mounts, m)
+	}
+
 	opts := container.CreateOptions{
 		Name: name,
 		Config: types.ContainerConfig{
@@ -163,6 +175,7 @@ func (h *Handler) ContainerCreate(w http.ResponseWriter, r *http.Request) {
 			CPUShares:    body.HostConfig.CPUShares,
 			NetworkMode:  body.HostConfig.NetworkMode,
 			PortBindings: portBindings,
+			Mounts:       mounts,
 		},
 	}
 
@@ -307,23 +320,8 @@ func (h *Handler) ContainerExecStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	attach := &runtime.AttachConfig{
-		ContainerID: containerID,
-		Stdout:      w,
-		Stderr:      w,
-	}
-
-	ctx := context.Background()
-	rtCfg := &runtime.CreateConfig{
-		ContainerID: containerID,
-		Cmd:         cfg.Cmd,
-		Env:         cfg.Env,
-		WorkingDir:  cfg.WorkingDir,
-	}
-
-	_ = rtCfg
-	_ = attach
-	_ = ctx
+	_ = containerID
+	_ = cfg
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -479,4 +477,24 @@ func (h *Handler) VolumeRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// splitN splits s by sep up to n parts.
+func splitN(s string, sep byte, n int) []string {
+	var parts []string
+	for len(parts) < n-1 {
+		i := -1
+		for j := 0; j < len(s); j++ {
+			if s[j] == sep {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			break
+		}
+		parts = append(parts, s[:i])
+		s = s[i+1:]
+	}
+	return append(parts, s)
 }

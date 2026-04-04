@@ -50,6 +50,23 @@ Must be run as Administrator.`,
 			cfg.SkipService = skipService
 			cfg.SkipPath = skipPath
 
+			// If no external agent binary was specified, extract the embedded one
+			// to a temp file so setup.Run can copy it into the WSL2 distro.
+			if agentBin == "" {
+				tmp, err := os.CreateTemp("", "wingocker-agent-*")
+				if err != nil {
+					return fmt.Errorf("extract embedded agent: %w", err)
+				}
+				if _, err := tmp.Write(agentBinary); err != nil {
+					tmp.Close()
+					os.Remove(tmp.Name())
+					return fmt.Errorf("extract embedded agent: %w", err)
+				}
+				tmp.Close()
+				defer os.Remove(tmp.Name())
+				cfg.AgentBinPath = tmp.Name()
+			}
+
 			return setup.Run(context.Background(), cfg)
 		},
 	}

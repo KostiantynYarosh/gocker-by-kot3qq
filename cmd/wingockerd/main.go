@@ -143,6 +143,7 @@ func runDaemon(ctx context.Context, log *logrus.Logger) error {
 	log.Info("wingockerd ready (pipe open)")
 
 	// Start WSL2 agent in background — container commands work once it's up.
+	// RunAgent blocks and automatically restarts the agent if it crashes.
 	if !*flagSkipWSL {
 		go func() {
 			log.Info("WSL2: starting agent in background...")
@@ -150,11 +151,10 @@ func runDaemon(ctx context.Context, log *logrus.Logger) error {
 				log.WithError(err).Error("WSL2: EnsureReady failed")
 				return
 			}
-			if err := wslMgr.StartAgent(ctx); err != nil {
-				log.WithError(err).Error("WSL2: StartAgent failed")
-				return
+			if err := wslMgr.RunAgent(ctx); err != nil && ctx.Err() == nil {
+				log.WithError(err).Error("WSL2: agent runner exited")
 			}
-			log.Info("WSL2: agent ready")
+			log.Info("WSL2: agent runner stopped")
 		}()
 	}
 

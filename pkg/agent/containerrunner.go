@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -159,6 +160,17 @@ func (r *Runner) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("runner: open log: %w", err)
 	}
+
+	// Reset waitCh so a restarted container doesn't double-close the old one.
+	r.mu.Lock()
+	rec.waitCh = make(chan struct{})
+	r.mu.Unlock()
+
+	// Remove any stale runc state from a previous run so runc run succeeds.
+	exec.Command(r.runcPath,
+		"--root", filepath.Join(r.dataDir, "runc-state"),
+		"delete", "--force", id,
+	).Run()
 
 	// Run runc without --detach so we can capture stdout/stderr.
 	// The process is managed in a goroutine; Start() returns once runc starts.
@@ -338,6 +350,11 @@ func (r *Runner) runcKill(id, signal string) error {
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		lower := strings.ToLower(string(out))
+		if strings.Contains(lower, "does not exist") ||
+			strings.Contains(lower, "container not found") {
+			return nil // already gone — treat as success
+		}
 		return fmt.Errorf("runner: runc kill %s %s: %w\n%s", id, signal, err, out)
 	}
 	return nil

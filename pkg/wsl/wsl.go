@@ -106,10 +106,51 @@ func (m *Manager) EnsureReady(ctx context.Context) error {
 	return nil
 }
 
-// StartAgent starts the wingocker-agent inside the WSL2 distro.
-// It keeps wsl.exe running as a foreground process so that WSL2 does not
-// terminate the session when the launch command exits.
+// StartAgent starts the wingocker-agent inside the WSL2 distro once and
+// returns after the TCP port is reachable. It does NOT block until exit.
+// Prefer RunAgent for production use — it automatically restarts on crash.
 func (m *Manager) StartAgent(ctx context.Context) error {
+	_, err := m.launchAgent(ctx)
+	return err
+}
+
+// RunAgent starts the agent and restarts it automatically whenever it exits
+// unexpectedly. It blocks until ctx is cancelled.
+func (m *Manager) RunAgent(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		cmd, err := m.launchAgent(ctx)
+		if err != nil {
+			m.log.WithError(err).Warn("wsl: failed to launch agent, retrying in 5s")
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
+
+		// Block until the agent process exits.
+		exitErr := cmd.Wait()
+		if ctx.Err() != nil {
+			// Normal shutdown — context was cancelled.
+			return ctx.Err()
+		}
+		m.log.WithError(exitErr).Warn("wsl: agent exited unexpectedly, restarting in 2s")
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// launchAgent kills any stale agent, starts a fresh one, waits for the TCP
+// port to be reachable, and returns the running *exec.Cmd.
+func (m *Manager) launchAgent(ctx context.Context) (*exec.Cmd, error) {
 	m.log.Info("wsl: starting wingocker-agent inside WSL2")
 
 	// Kill any stale instance (ignore errors — ok if nothing running).
@@ -133,14 +174,8 @@ func (m *Manager) StartAgent(ctx context.Context) error {
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("wsl: start agent process: %w", err)
+		return nil, fmt.Errorf("wsl: start agent process: %w", err)
 	}
-	// Reap the process in the background; log if it exits unexpectedly.
-	go func() {
-		if err := cmd.Wait(); err != nil {
-			m.log.WithError(err).Warn("wsl: wingocker-agent exited")
-		}
-	}()
 
 	// Wait until the agent's TCP port is reachable (up to 20 seconds).
 	m.log.Infof("wsl: waiting for agent TCP on %s...", AgentTCPAddr)
@@ -148,12 +183,20 @@ func (m *Manager) StartAgent(ctx context.Context) error {
 	for time.Now().Before(deadline) {
 		if m.agentTCPReady() {
 			m.log.Info("wsl: agent TCP ready")
-			return nil
+			return cmd, nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			cmd.Process.Kill()
+			cmd.Wait()
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 
-	return fmt.Errorf("wsl: agent did not become reachable on %s within 20s", AgentTCPAddr)
+	cmd.Process.Kill()
+	cmd.Wait()
+	return nil, fmt.Errorf("wsl: agent did not become reachable on %s within 20s", AgentTCPAddr)
 }
 
 // StopAgent sends SIGTERM to the agent process inside WSL2.

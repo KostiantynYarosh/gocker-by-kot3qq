@@ -52,7 +52,7 @@ func extractTar(src io.Reader, destDir string) error {
 			whPath := filepath.Join(filepath.Dir(target), realName)
 			os.MkdirAll(filepath.Dir(whPath), 0755)
 			// overlayfs recognises char dev 0:0 as a whiteout.
-			syscall.Mknod(whPath, syscall.S_IFCHR|0000, 0)
+			syscall.Mknod(whPath, syscall.S_IFCHR, 0)
 			continue
 		}
 
