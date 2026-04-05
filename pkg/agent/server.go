@@ -16,18 +16,41 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// flushWriter wraps an http.ResponseWriter and flushes after every Write.
+type flushWriter struct {
+	w http.ResponseWriter
+	f http.Flusher
+}
+
+func newFlushWriter(w http.ResponseWriter) *flushWriter {
+	fw := &flushWriter{w: w}
+	if f, ok := w.(http.Flusher); ok {
+		fw.f = f
+	}
+	return fw
+}
+
+func (fw *flushWriter) Write(p []byte) (int, error) {
+	n, err := fw.w.Write(p)
+	if fw.f != nil {
+		fw.f.Flush()
+	}
+	return n, err
+}
+
 // Server is the HTTP server running inside WSL2.
 // The Windows daemon connects to it via the Unix socket.
 type Server struct {
 	images *ImageManager
 	runner *Runner
+	netMgr *NetManager
 	log    *logrus.Logger
 	srv    *http.Server
 }
 
 // NewServer wires up all HTTP routes and returns a ready-to-serve Server.
-func NewServer(images *ImageManager, runner *Runner, log *logrus.Logger) *Server {
-	s := &Server{images: images, runner: runner, log: log}
+func NewServer(images *ImageManager, runner *Runner, netMgr *NetManager, log *logrus.Logger) *Server {
+	s := &Server{images: images, runner: runner, netMgr: netMgr, log: log}
 
 	mux := http.NewServeMux()
 
@@ -37,7 +60,12 @@ func NewServer(images *ImageManager, runner *Runner, log *logrus.Logger) *Server
 	// Images.
 	mux.HandleFunc("GET /images", s.handleImageList)
 	mux.HandleFunc("POST /images/pull", s.handleImagePull)
+	mux.HandleFunc("POST /images/build", s.handleImageBuild)
 	mux.HandleFunc("DELETE /images/{ref}", s.handleImageRemove)
+
+	// Networks.
+	mux.HandleFunc("POST /networks/create", s.handleNetworkCreate)
+	mux.HandleFunc("DELETE /networks/{id}", s.handleNetworkRemove)
 
 	// Containers.
 	mux.HandleFunc("POST /containers/create", s.handleContainerCreate)
@@ -127,6 +155,61 @@ func (s *Server) handleImagePull(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ImageSummary{
 		ID: img.ID, ShortID: img.ShortID, RepoTags: img.RepoTags,
 		Size: img.Size, OS: img.OS, Arch: img.Architecture,
+	})
+}
+
+func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
+	// Parse tags from ?t=name:tag (repeatable).
+	tags := r.URL.Query()["t"]
+
+	// The request body is a tar archive of the build context.
+	// The Dockerfile path within the context is passed as ?dockerfile=… (default "Dockerfile").
+	dockerfilePath := r.URL.Query().Get("dockerfile")
+	if dockerfilePath == "" {
+		dockerfilePath = "Dockerfile"
+	}
+
+	// Extract the build context tar into a temp directory.
+	contextDir, err := os.MkdirTemp("", "wingocker-build-ctx-")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "build: create context dir: "+err.Error())
+		return
+	}
+	defer os.RemoveAll(contextDir)
+
+	if err := extractTar(r.Body, contextDir); err != nil {
+		writeError(w, http.StatusBadRequest, "build: extract context: "+err.Error())
+		return
+	}
+
+	// Read Dockerfile from extracted context.
+	dfPath := contextDir + "/" + dockerfilePath
+	dfBytes, err := os.ReadFile(dfPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "build: read Dockerfile: "+err.Error())
+		return
+	}
+
+	// Stream build output back as plain text, flushing every line.
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	fw := newFlushWriter(w)
+
+	builder := NewBuilder(s.runner, s.images, fw)
+	img, err := builder.Build(r.Context(), string(dfBytes), contextDir, tags)
+	if err != nil {
+		fmt.Fprintf(fw, "ERROR: %s\n", err.Error())
+		// Write a sentinel so the client knows the build failed.
+		json.NewEncoder(fw).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Write the final summary JSON line so the daemon can register the image.
+	json.NewEncoder(fw).Encode(BuildSummary{
+		ImageID:  img.ID,
+		RepoTags: img.RepoTags,
+		Size:     img.Size,
 	})
 }
 
@@ -254,6 +337,28 @@ func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
 	io.Copy(w, rc)
+}
+
+func (s *Server) handleNetworkCreate(w http.ResponseWriter, r *http.Request) {
+	var req CreateNetworkRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.netMgr.Create(req.ID, req.Name, req.Subnet, req.Gateway); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) handleNetworkRemove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.netMgr.Remove(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleContainerExec(w http.ResponseWriter, r *http.Request) {

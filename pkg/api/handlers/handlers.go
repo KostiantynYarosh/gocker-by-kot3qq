@@ -2,8 +2,13 @@
 package handlers
 
 import (
+	"archive/tar"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -11,6 +16,7 @@ import (
 	"github.com/wingocker/wingocker/pkg/container"
 	"github.com/wingocker/wingocker/pkg/image"
 	"github.com/wingocker/wingocker/pkg/network"
+	"github.com/wingocker/wingocker/pkg/runtime"
 	"github.com/wingocker/wingocker/pkg/types"
 	"github.com/wingocker/wingocker/pkg/volume"
 )
@@ -22,6 +28,7 @@ type Deps struct {
 	Puller     *image.Puller
 	Networks   *network.Manager
 	Volumes    *volume.Manager
+	Runtime    runtime.Runtime
 }
 
 // Handler holds all handler methods.
@@ -355,6 +362,103 @@ func (h *Handler) ImagePull(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *Handler) ImageBuild(w http.ResponseWriter, r *http.Request) {
+	// Collect -t tags from the query string (repeatable).
+	tags := r.URL.Query()["t"]
+	dockerfileName := r.URL.Query().Get("dockerfile")
+	if dockerfileName == "" {
+		dockerfileName = "Dockerfile"
+	}
+
+	// The request body is a tar of the build context sent by the CLI.
+	// We need to pipe it to the agent, but first we must handle the case
+	// where the Dockerfile is embedded in the tar (not sent separately).
+	// Strategy: buffer the context tar to a temp file so the agent can re-read it.
+	tmp, err := os.CreateTemp("", "wingocker-build-*.tar")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "build: temp file: "+err.Error())
+		return
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+
+	if _, err := io.Copy(tmp, r.Body); err != nil {
+		writeError(w, http.StatusInternalServerError, "build: read context: "+err.Error())
+		return
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		writeError(w, http.StatusInternalServerError, "build: seek context: "+err.Error())
+		return
+	}
+
+	// Validate that the Dockerfile exists inside the context tar.
+	if err := checkDockerfileInTar(tmp, dockerfileName); err != nil {
+		writeError(w, http.StatusBadRequest, "build: "+err.Error())
+		return
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		writeError(w, http.StatusInternalServerError, "build: seek context: "+err.Error())
+		return
+	}
+
+	// Stream build log back to the CLI.
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	result, err := h.deps.Runtime.BuildImage(r.Context(), runtime.BuildOptions{
+		ContextTar: tmp,
+		Dockerfile: dockerfileName,
+		Tags:       tags,
+	})
+	if err != nil {
+		fmt.Fprintf(w, "ERROR: %s\n", err.Error())
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
+	}
+
+	// Write the build log to the client.
+	fmt.Fprint(w, result.Log)
+
+	// Persist the image record in the Windows-side store.
+	img := &types.Image{
+		ID:        result.ImageID,
+		RepoTags:  result.RepoTags,
+		Size:      result.Size,
+		OS:        "linux",
+		CreatedAt: time.Now(),
+	}
+	if err := h.deps.Images.Save(img); err != nil {
+		h.log.WithError(err).Warn("build: failed to save image record")
+	}
+
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// checkDockerfileInTar verifies that name exists as an entry inside the tar.
+func checkDockerfileInTar(r io.ReadSeeker, name string) error {
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read context tar: %w", err)
+		}
+		// Normalise: strip leading ./
+		entry := filepath.ToSlash(hdr.Name)
+		if entry == name || entry == "./"+name {
+			return nil
+		}
+	}
+	return fmt.Errorf("Dockerfile %q not found in build context", name)
+}
+
 func (h *Handler) ImageInspect(w http.ResponseWriter, r *http.Request) {
 	name := pathParam(r, "name")
 	img, err := h.deps.Images.Get(name)
@@ -409,6 +513,11 @@ func (h *Handler) NetworkCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := h.deps.Runtime.CreateNetwork(r.Context(), n.ID, n.Name, n.Subnet, n.Gateway); err != nil {
+		h.deps.Networks.RemoveNetwork(n.ID) // rollback metadata
+		writeError(w, http.StatusInternalServerError, "bridge setup: "+err.Error())
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]string{"Id": n.ID})
 }
 
@@ -424,7 +533,13 @@ func (h *Handler) NetworkInspect(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) NetworkRemove(w http.ResponseWriter, r *http.Request) {
 	id := pathParam(r, "id")
-	if err := h.deps.Networks.RemoveNetwork(id); err != nil {
+	n, err := h.deps.Networks.Get(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	h.deps.Runtime.RemoveNetwork(r.Context(), n.ID) // best-effort; ignore error
+	if err := h.deps.Networks.RemoveNetwork(n.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

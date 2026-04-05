@@ -15,13 +15,16 @@
 package main
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
@@ -39,6 +42,7 @@ func main() {
 	}
 
 	root.AddCommand(
+		newBuildCmd(),
 		newPullCmd(),
 		newRunCmd(),
 		newPsCmd(),
@@ -134,6 +138,111 @@ func doDelete(path string) error {
 
 // ── Commands ──────────────────────────────────────────────────────────────────
 
+func newBuildCmd() *cobra.Command {
+	var (
+		tags       []string
+		dockerfile string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "build [OPTIONS] CONTEXT",
+		Short: "Build an image from a Dockerfile",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			contextDir := args[0]
+
+			if dockerfile == "" {
+				dockerfile = filepath.Join(contextDir, "Dockerfile")
+			}
+
+			// Read and validate the Dockerfile.
+			if _, err := os.Stat(dockerfile); err != nil {
+				return fmt.Errorf("Dockerfile not found at %s", dockerfile)
+			}
+
+			// Determine the Dockerfile name relative to the context dir so the
+			// daemon knows which entry to look for inside the tar.
+			dfRel, err := filepath.Rel(contextDir, dockerfile)
+			if err != nil {
+				dfRel = filepath.Base(dockerfile)
+			}
+			dfRel = filepath.ToSlash(dfRel)
+
+			// Stream a tar of the context to a pipe so we don't buffer it all in RAM.
+			pr, pw := io.Pipe()
+
+			go func() {
+				tw := tar.NewWriter(pw)
+				err := filepath.Walk(contextDir, func(path string, info os.FileInfo, err error) error {
+					if err != nil {
+						return err
+					}
+					rel, err := filepath.Rel(contextDir, path)
+					if err != nil {
+						return err
+					}
+					rel = filepath.ToSlash(rel)
+					if rel == "." {
+						return nil
+					}
+
+					hdr, err := tar.FileInfoHeader(info, "")
+					if err != nil {
+						return err
+					}
+					hdr.Name = rel
+					if err := tw.WriteHeader(hdr); err != nil {
+						return err
+					}
+					if !info.Mode().IsRegular() {
+						return nil
+					}
+					f, err := os.Open(path)
+					if err != nil {
+						return err
+					}
+					defer f.Close()
+					_, err = io.Copy(tw, f)
+					return err
+				})
+				if err != nil {
+					pw.CloseWithError(err)
+					return
+				}
+				tw.Close()
+				pw.Close()
+			}()
+
+			// Build the query string.
+			q := url.Values{}
+			for _, t := range tags {
+				q.Add("t", t)
+			}
+			q.Set("dockerfile", dfRel)
+
+			// POST the tar to the daemon.
+			client := newClient()
+			resp, err := client.Post(
+				apiURL("/images/build?"+q.Encode()),
+				"application/x-tar",
+				pr,
+			)
+			if err != nil {
+				return fmt.Errorf("cannot connect to wingockerd: %w", err)
+			}
+			defer resp.Body.Close()
+
+			// Stream build output directly to stdout.
+			io.Copy(os.Stdout, resp.Body)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringArrayVarP(&tags, "tag", "t", nil, "Name and optionally a tag (name:tag)")
+	cmd.Flags().StringVarP(&dockerfile, "file", "f", "", "Path to Dockerfile (default: CONTEXT/Dockerfile)")
+	return cmd
+}
+
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
@@ -178,6 +287,7 @@ func newPullCmd() *cobra.Command {
 func newRunCmd() *cobra.Command {
 	var (
 		name    string
+		network string
 		env     []string
 		ports   []string
 		volumes []string
@@ -217,6 +327,7 @@ func newRunCmd() *cobra.Command {
 				"HostConfig": map[string]interface{}{
 					"PortBindings": portBindings,
 					"Binds":        volumes,
+					"NetworkMode":  network,
 				},
 			}
 
@@ -257,6 +368,7 @@ func newRunCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Container name")
+	cmd.Flags().StringVar(&network, "network", "bridge", "Network to connect the container to")
 	cmd.Flags().StringArrayVarP(&env, "env", "e", nil, "Environment variables")
 	cmd.Flags().StringArrayVarP(&ports, "publish", "p", nil, "Port mappings host:container")
 	cmd.Flags().StringArrayVarP(&volumes, "volume", "v", nil, "Volume mounts")

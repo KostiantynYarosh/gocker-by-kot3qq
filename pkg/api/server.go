@@ -15,6 +15,7 @@ import (
 	"github.com/wingocker/wingocker/pkg/container"
 	"github.com/wingocker/wingocker/pkg/image"
 	"github.com/wingocker/wingocker/pkg/network"
+	"github.com/wingocker/wingocker/pkg/runtime"
 	"github.com/wingocker/wingocker/pkg/volume"
 )
 
@@ -38,6 +39,7 @@ type Dependencies struct {
 	Puller     *image.Puller
 	Networks   *network.Manager
 	Volumes    *volume.Manager
+	Runtime    runtime.Runtime
 }
 
 // NewServer creates and configures the HTTP server with all routes.
@@ -51,6 +53,7 @@ func NewServer(deps Dependencies, log *logrus.Logger) *Server {
 		Puller:     deps.Puller,
 		Networks:   deps.Networks,
 		Volumes:    deps.Volumes,
+		Runtime:    deps.Runtime,
 	}, log)
 
 	// ── System ──────────────────────────────────────────────────────────────
@@ -76,6 +79,7 @@ func NewServer(deps Dependencies, log *logrus.Logger) *Server {
 	// ── Images ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1.41/images/json", h.ImageList)
 	mux.HandleFunc("POST /v1.41/images/create", h.ImagePull)
+	mux.HandleFunc("POST /v1.41/images/build", h.ImageBuild)
 	mux.HandleFunc("GET /v1.41/images/{name}/json", h.ImageInspect)
 	mux.HandleFunc("DELETE /v1.41/images/{name}", h.ImageRemove)
 

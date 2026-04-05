@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -364,6 +365,8 @@ func (m *Manager) waitForExit(id string) {
 }
 
 func (m *Manager) buildRuntimeConfig(c *types.Container) *runtime.CreateConfig {
+	// Use container name (strip leading "/") as hostname — matches Docker behaviour.
+	hostname := strings.TrimPrefix(c.Name, "/")
 	return &runtime.CreateConfig{
 		ContainerID:  c.ID,
 		Name:         c.Name,
@@ -376,6 +379,7 @@ func (m *Manager) buildRuntimeConfig(c *types.Container) *runtime.CreateConfig {
 		Tty:          c.Config.Tty,
 		OpenStdin:    c.Config.OpenStdin,
 		NetworkMode:  c.HostConfig.NetworkMode,
+		Hostname:     hostname,
 		PortBindings: c.HostConfig.PortBindings,
 		Mounts:       c.HostConfig.Mounts,
 		Memory:       c.HostConfig.Memory,

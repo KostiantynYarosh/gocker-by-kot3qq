@@ -67,8 +67,14 @@ func run() error {
 		return fmt.Errorf("image manager: %w", err)
 	}
 
+	// Network manager (bridge/veth/IPAM).
+	netMgr, err := agent.NewNetManager(*dataDir, log)
+	if err != nil {
+		return fmt.Errorf("network manager: %w", err)
+	}
+
 	// Container runner (runc).
-	runner := agent.NewRunner(images, *dataDir, *runcPath)
+	runner := agent.NewRunner(images, netMgr, *dataDir, *runcPath, log)
 	if runner.RuncPath() == "" {
 		log.Warn("runc not found in PATH — container start will fail until runc is installed")
 	} else {
@@ -76,7 +82,7 @@ func run() error {
 	}
 
 	// HTTP server.
-	srv := agent.NewServer(images, runner, log)
+	srv := agent.NewServer(images, runner, netMgr, log)
 
 	// Signal handling.
 	sigCh := make(chan os.Signal, 1)

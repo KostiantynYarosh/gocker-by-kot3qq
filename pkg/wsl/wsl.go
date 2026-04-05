@@ -99,6 +99,11 @@ func (m *Manager) EnsureReady(ctx context.Context) error {
 		}
 	}
 
+	if err := m.ensurePackages(ctx); err != nil {
+		// Non-fatal: warn but continue — the user may be using a non-Alpine distro.
+		m.log.WithError(err).Warn("wsl: could not install networking packages (iproute2/iptables)")
+	}
+
 	if err := m.installAgent(ctx); err != nil {
 		return fmt.Errorf("wsl: install agent: %w", err)
 	}
@@ -271,6 +276,13 @@ func (m *Manager) importDistro(ctx context.Context) error {
 	}
 	m.log.Infof("wsl: distro %s imported successfully", DistroName)
 	return nil
+}
+
+// ensurePackages installs the networking tools required by the agent on Alpine.
+// Safe to call repeatedly — apk add is a no-op when packages are already present.
+func (m *Manager) ensurePackages(ctx context.Context) error {
+	m.log.Info("wsl: ensuring iproute2 and iptables are installed")
+	return m.run(ctx, "apk", "add", "--no-cache", "iproute2", "iptables")
 }
 
 func (m *Manager) installAgent(ctx context.Context) error {

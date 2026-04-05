@@ -140,3 +140,23 @@ type StatsResponse struct {
 type ErrorResponse struct {
 	Message string `json:"message"`
 }
+
+// ─── Network ─────────────────────────────────────────────────────────────────
+
+// CreateNetworkRequest is sent to POST /networks/create.
+type CreateNetworkRequest struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Subnet  string `json:"subnet"`
+	Gateway string `json:"gateway"`
+}
+
+// ─── Build ────────────────────────────────────────────────────────────────────
+
+// BuildSummary is written as the final JSON line of a build stream so the
+// Windows daemon can persist the new image to its own store.
+type BuildSummary struct {
+	ImageID  string   `json:"image_id"`
+	RepoTags []string `json:"repo_tags"`
+	Size     int64    `json:"size"`
+}

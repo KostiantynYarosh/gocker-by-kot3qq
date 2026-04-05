@@ -18,6 +18,7 @@ import (
 	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"github.com/sirupsen/logrus"
 )
 
 // ContainerRecord holds all state for a single managed container.
@@ -35,6 +36,12 @@ type ContainerRecord struct {
 	FinishedAt time.Time
 
 	waitCh chan struct{} // closed when the container process exits
+
+	// Networking (empty if network mode is "none").
+	NetworkID string
+	IP        string
+	NetnsPath string
+	Hostname  string
 }
 
 // Runner manages container lifecycles using runc.
@@ -42,9 +49,11 @@ type Runner struct {
 	mu         sync.Mutex
 	containers map[string]*ContainerRecord
 
-	images   *ImageManager
-	dataDir  string // /var/lib/wingocker
+	images  *ImageManager
+	netMgr  *NetManager
+	dataDir string // /var/lib/wingocker
 	runcPath string // path to runc binary
+	log      *logrus.Logger
 }
 
 // RuncPath returns the resolved path to runc.
@@ -52,7 +61,7 @@ func (r *Runner) RuncPath() string { return r.runcPath }
 
 // NewRunner creates a Runner.
 // runcPath can be empty — it will be located via PATH.
-func NewRunner(images *ImageManager, dataDir, runcPath string) *Runner {
+func NewRunner(images *ImageManager, netMgr *NetManager, dataDir, runcPath string, log *logrus.Logger) *Runner {
 	if runcPath == "" {
 		if p, err := exec.LookPath("runc"); err == nil {
 			runcPath = p
@@ -61,8 +70,10 @@ func NewRunner(images *ImageManager, dataDir, runcPath string) *Runner {
 	return &Runner{
 		containers: make(map[string]*ContainerRecord),
 		images:     images,
+		netMgr:     netMgr,
 		dataDir:    dataDir,
 		runcPath:   runcPath,
+		log:        log,
 	}
 }
 
@@ -114,9 +125,44 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 
 	env := mergeEnvs(img.Config.Env, req.Env)
 
+	// Resolve hostname.
+	hostname := req.Hostname
+	if hostname == "" {
+		hostname = req.ID[:12]
+	}
+
+	// Network setup.
+	var containerIP, netnsPath, networkID string
+	if req.NetworkName != "" && req.NetworkName != "none" {
+		netName := req.NetworkName
+		if netName == "bridge" {
+			netName = defaultNetName
+		}
+		net := r.netMgr.GetByName(netName)
+		if net == nil {
+			r.log.WithField("network", req.NetworkName).Warn("runner: unknown network, skipping")
+		} else {
+			networkID = net.ID
+			var err error
+			containerIP, netnsPath, err = r.netMgr.SetupContainerNetwork(req.ID, net.ID)
+			if err != nil {
+				return fmt.Errorf("runner create: network: %w", err)
+			}
+		}
+	}
+
+	// Write /etc/resolv.conf, /etc/hostname, /etc/hosts into a per-container dir
+	// and bind-mount them into the container so DNS works at runtime.
+	etcDir := filepath.Join(containerDir, "etc")
+	if err := os.MkdirAll(etcDir, 0755); err != nil {
+		return fmt.Errorf("runner create: mkdir etc: %w", err)
+	}
+	writeEtcFiles(etcDir, hostname, containerIP, r.netMgr, networkID, req.ID)
+	allMounts := append(req.Mounts, buildEtcMounts(etcDir, containerIP)...)
+
 	// Build the OCI runtime spec.
 	// Pass the overlay merged dir as an absolute path — runc rejects symlinks.
-	spec := buildSpec(req.ID, overlay.MergedDir, fullCmd, env, workDir, req.User, req.Tty, req.Mounts, req.MemoryBytes, req.CPUShares)
+	spec := buildSpec(req.ID, overlay.MergedDir, fullCmd, env, workDir, req.User, req.Tty, allMounts, req.MemoryBytes, req.CPUShares, hostname, netnsPath)
 
 	specJSON, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
@@ -133,6 +179,10 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 		Overlay:    overlay,
 		Status:     "created",
 		waitCh:     make(chan struct{}),
+		NetworkID:  networkID,
+		IP:         containerIP,
+		NetnsPath:  netnsPath,
+		Hostname:   hostname,
 	}
 
 	r.mu.Lock()
@@ -281,10 +331,16 @@ func (r *Runner) Remove(_ context.Context, id string) error {
 	}
 	r.mu.Unlock()
 
-	if ok && rec.Overlay != nil {
-		containerDir := filepath.Join(r.dataDir, "containers", id)
-		rec.Overlay.Remove(rec.OverlayDir)
-		os.RemoveAll(containerDir)
+	if ok {
+		// Tear down networking before removing the overlay.
+		if rec.NetworkID != "" {
+			r.netMgr.TeardownContainerNetwork(id, rec.NetworkID) //nolint:errcheck
+		}
+		if rec.Overlay != nil {
+			containerDir := filepath.Join(r.dataDir, "containers", id)
+			rec.Overlay.Remove(rec.OverlayDir)
+			os.RemoveAll(containerDir)
+		}
 	}
 	return nil
 }
@@ -411,8 +467,42 @@ func (r *Runner) waitForExit(rec *ContainerRecord) {
 	rec.FinishedAt = time.Now()
 }
 
+// writeEtcFiles writes resolv.conf, hostname, and hosts into etcDir.
+func writeEtcFiles(etcDir, hostname, ip string, nm *NetManager, networkID, containerID string) {
+	os.WriteFile(etcDir+"/resolv.conf", []byte("nameserver 8.8.8.8\nnameserver 8.8.4.4\n"), 0644) //nolint:errcheck
+	os.WriteFile(etcDir+"/hostname", []byte(hostname+"\n"), 0644)                                   //nolint:errcheck
+
+	var b strings.Builder
+	b.WriteString("127.0.0.1\tlocalhost\n")
+	if ip != "" {
+		b.WriteString(ip + "\t" + hostname + "\n")
+		for peerID, peerIP := range nm.GetPeers(networkID, containerID) {
+			peerHost := peerID
+			if len(peerHost) > 12 {
+				peerHost = peerHost[:12]
+			}
+			b.WriteString(peerIP + "\t" + peerHost + "\n")
+		}
+	}
+	os.WriteFile(etcDir+"/hosts", []byte(b.String()), 0644) //nolint:errcheck
+}
+
+// buildEtcMounts returns bind mounts for /etc/{resolv.conf,hostname,hosts}
+// when the container has a network IP. Without networking these files are
+// left as the image provides them.
+func buildEtcMounts(etcDir, ip string) []Mount {
+	if ip == "" {
+		return nil
+	}
+	return []Mount{
+		{Source: etcDir + "/resolv.conf", Destination: "/etc/resolv.conf"},
+		{Source: etcDir + "/hostname", Destination: "/etc/hostname"},
+		{Source: etcDir + "/hosts", Destination: "/etc/hosts"},
+	}
+}
+
 // buildSpec constructs a minimal OCI runtime spec for Linux containers.
-func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, tty bool, mounts []Mount, memBytes, cpuShares int64) *specs.Spec {
+func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, tty bool, mounts []Mount, memBytes, cpuShares int64, hostname, netnsPath string) *specs.Spec {
 	spec := &specs.Spec{
 		Version: specs.Version,
 		Process: &specs.Process{
@@ -434,12 +524,12 @@ func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, t
 			Path:     rootfsPath,
 			Readonly: false,
 		},
-		Hostname: id[:12],
+		Hostname: hostname,
 		Mounts:   defaultMounts(mounts),
 		Linux: &specs.Linux{
 			Namespaces: []specs.LinuxNamespace{
 				{Type: specs.PIDNamespace},
-				{Type: specs.NetworkNamespace},
+				networkNamespace(netnsPath),
 				{Type: specs.IPCNamespace},
 				{Type: specs.UTSNamespace},
 				{Type: specs.MountNamespace},
@@ -486,6 +576,17 @@ func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, t
 	}
 
 	return spec
+}
+
+// networkNamespace returns a NetworkNamespace spec entry. If path is non-empty
+// the container joins the pre-configured named netns; otherwise a fresh empty
+// namespace is created (no network connectivity).
+func networkNamespace(path string) specs.LinuxNamespace {
+	ns := specs.LinuxNamespace{Type: specs.NetworkNamespace}
+	if path != "" {
+		ns.Path = path
+	}
+	return ns
 }
 
 func defaultMounts(extra []Mount) []specs.Mount {

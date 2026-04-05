@@ -123,6 +123,7 @@ func runDaemon(ctx context.Context, log *logrus.Logger) error {
 		Puller:     puller,
 		Networks:   netMgr,
 		Volumes:    volMgr,
+		Runtime:    rt,
 	}, log)
 
 	errCh := make(chan error, 1)

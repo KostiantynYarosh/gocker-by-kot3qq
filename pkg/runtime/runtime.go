@@ -67,6 +67,25 @@ type Stats struct {
 	NetworkTxBytes uint64
 }
 
+// BuildOptions holds the parameters for a image build request.
+type BuildOptions struct {
+	// ContextTar is the build context as a tar stream.
+	ContextTar io.Reader
+	// Dockerfile path inside the context (default "Dockerfile").
+	Dockerfile string
+	// Tags to apply to the resulting image (e.g. ["myapp:latest"]).
+	Tags []string
+}
+
+// BuildResult is returned after a successful build.
+type BuildResult struct {
+	ImageID  string
+	RepoTags []string
+	Size     int64
+	// Log contains the full build output streamed from the agent.
+	Log string
+}
+
 // Runtime is the interface every container backend must implement.
 type Runtime interface {
 	// Name returns a human-readable backend name.
@@ -105,4 +124,13 @@ type Runtime interface {
 
 	// ContainerLogs returns a ReadCloser streaming the container's stdout+stderr.
 	ContainerLogs(ctx context.Context, id string) (io.ReadCloser, error)
+
+	// BuildImage builds an image from a context tar and Dockerfile.
+	BuildImage(ctx context.Context, opts BuildOptions) (*BuildResult, error)
+
+	// CreateNetwork creates a bridge network inside the Linux agent.
+	CreateNetwork(ctx context.Context, id, name, subnet, gateway string) error
+
+	// RemoveNetwork tears down a bridge network inside the Linux agent.
+	RemoveNetwork(ctx context.Context, id string) error
 }

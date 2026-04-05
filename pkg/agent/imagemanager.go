@@ -77,8 +77,16 @@ func NewImageManager(dataDir string, log *logrus.Logger) (*ImageManager, error) 
 }
 
 // Pull downloads an image from a registry and stores it locally.
+// If the image already exists in the local store (e.g. built with `build`),
+// it is returned immediately without contacting the registry.
 func (m *ImageManager) Pull(ctx context.Context, ref, username, password string) (*LocalImage, error) {
 	m.log.WithField("ref", ref).Info("pulling image")
+
+	// Short-circuit: return local image if already present by tag or ID.
+	if existing, err := m.Get(ref); err == nil {
+		m.log.WithField("ref", ref).Info("image already present locally")
+		return existing, nil
+	}
 
 	nameRef, err := name.ParseReference(ref)
 	if err != nil {

@@ -7,12 +7,15 @@
 package wsl2
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 	agentpkg "github.com/wingocker/wingocker/pkg/agent"
@@ -65,6 +68,7 @@ func (r *Runtime) CreateContainer(ctx context.Context, cfg *runtime.CreateConfig
 		Tty:         cfg.Tty,
 		OpenStdin:   cfg.OpenStdin,
 		NetworkName: cfg.NetworkMode,
+		Hostname:    cfg.Hostname,
 		MemoryBytes: cfg.Memory,
 		CPUShares:   cfg.CPUShares,
 	}
@@ -234,6 +238,91 @@ func (r *Runtime) delete(ctx context.Context, path string) error {
 		return fmt.Errorf("wsl2 agent DELETE %s: %s", path, b)
 	}
 	return nil
+}
+
+// CreateNetwork asks the agent to create a bridge network.
+func (r *Runtime) CreateNetwork(ctx context.Context, id, name, subnet, gateway string) error {
+	return r.post(ctx, "/networks/create", agentpkg.CreateNetworkRequest{
+		ID:      id,
+		Name:    name,
+		Subnet:  subnet,
+		Gateway: gateway,
+	}, nil)
+}
+
+// RemoveNetwork asks the agent to tear down a bridge network.
+func (r *Runtime) RemoveNetwork(ctx context.Context, id string) error {
+	return r.delete(ctx, "/networks/"+id)
+}
+
+// BuildImage sends the build context tar to the agent and streams the log back.
+func (r *Runtime) BuildImage(ctx context.Context, opts runtime.BuildOptions) (*runtime.BuildResult, error) {
+	q := url.Values{}
+	for _, t := range opts.Tags {
+		q.Add("t", t)
+	}
+	df := opts.Dockerfile
+	if df == "" {
+		df = "Dockerfile"
+	}
+	q.Set("dockerfile", df)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		r.baseURL+"/images/build?"+q.Encode(), opts.ContextTar)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-tar")
+
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("wsl2 agent POST /images/build: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// Stream and collect the build log.
+	var logBuf strings.Builder
+	var summary agentpkg.BuildSummary
+	var buildErr string
+
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		logBuf.WriteString(line)
+		logBuf.WriteByte('\n')
+
+		// The last JSON line is either a BuildSummary or an error object.
+		if len(line) > 0 && line[0] == '{' {
+			var errObj struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal([]byte(line), &errObj) == nil && errObj.Error != "" {
+				buildErr = errObj.Error
+				continue
+			}
+			json.Unmarshal([]byte(line), &summary) //nolint
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("wsl2 agent build: read response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 || buildErr != "" {
+		if buildErr != "" {
+			return nil, fmt.Errorf("build: %s", buildErr)
+		}
+		return nil, fmt.Errorf("build: agent returned status %d", resp.StatusCode)
+	}
+	if summary.ImageID == "" {
+		return nil, fmt.Errorf("build: agent did not return image summary")
+	}
+
+	return &runtime.BuildResult{
+		ImageID:  summary.ImageID,
+		RepoTags: summary.RepoTags,
+		Size:     summary.Size,
+		Log:      logBuf.String(),
+	}, nil
 }
 
 func mustParsePort(s string) int {
