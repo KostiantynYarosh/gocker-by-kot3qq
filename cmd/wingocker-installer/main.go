@@ -1,17 +1,5 @@
 //go:build windows
 
-// wingocker-installer.exe is the single distributable file for wingocker.
-//
-// It embeds three binaries compiled beforehand:
-//   - wingocker.exe      (the CLI the user types every day)
-//   - wingockerd.exe     (the daemon, registered as a Windows Service)
-//   - wingocker-agent    (Linux binary, installed inside WSL2)
-//
-// Running the installer:
-//
-//	wingocker-installer.exe            — full interactive setup
-//	wingocker-installer.exe --silent   — no prompts, use all defaults
-//	wingocker-installer.exe --uninstall
 package main
 
 import (
@@ -27,20 +15,10 @@ import (
 	"github.com/wingocker/wingocker/pkg/setup"
 )
 
-// The three binaries are embedded at compile time.
-// Build order (Makefile handles this):
-//  1. make wingockerd  → bin/wingockerd.exe
-//  2. make cli         → bin/wingocker.exe
-//  3. make agent       → bin/wingocker-agent   (Linux, cross-compiled)
-//  4. make installer   → copies the three above into embedded/ then builds this
-
-//go:embed embedded/wingocker.exe
 var cliExe []byte
 
-//go:embed embedded/wingockerd.exe
 var daemonExe []byte
 
-//go:embed embedded/wingocker-agent
 var agentBin []byte
 
 const (
@@ -49,7 +27,7 @@ const (
 )
 
 func main() {
-	silent    := flag.Bool("silent", false, "Run without prompts using all defaults")
+	silent := flag.Bool("silent", false, "Run without prompts using all defaults")
 	uninstall := flag.Bool("uninstall", false, "Remove wingocker (stop service, delete distro)")
 	deleteData := flag.Bool("delete-data", false, "With --uninstall: also delete all images/containers/volumes")
 	flag.Parse()
@@ -77,9 +55,8 @@ func run(silent, doUninstall, deleteData bool) error {
 		return setup.Uninstall(ctx, deleteData, pr)
 	}
 
-	// Resolve final install/data dirs — may be customised by the user.
 	chosenInstallDir := installDir
-	chosenDataDir    := dataDir
+	chosenDataDir := dataDir
 
 	if !silent {
 		fmt.Println()
@@ -119,20 +96,16 @@ func run(silent, doUninstall, deleteData bool) error {
 				return nil
 			}
 		}
-		// "y", "Y", or Enter → continue with chosen paths
+
 	}
 
-	// ── Stop old daemon before overwriting files ──────────────────────────
-	// wingockerd.exe is locked while running; kill it first.
-	// Ignore errors — it may not be running on a fresh install.
 	fmt.Println("Stopping existing daemon (if running)...")
 	exec.CommandContext(ctx, "schtasks.exe", "/end", "/tn", "Wingockerd").Run()
 	exec.CommandContext(ctx, "taskkill.exe", "/f", "/im", "wingockerd.exe").Run()
-	exec.CommandContext(ctx, "sc.exe", "stop", "wingockerd").Run()   // old service installs
-	exec.CommandContext(ctx, "sc.exe", "delete", "wingockerd").Run() // remove old service
+	exec.CommandContext(ctx, "sc.exe", "stop", "wingockerd").Run()
+	exec.CommandContext(ctx, "sc.exe", "delete", "wingockerd").Run()
 	time.Sleep(time.Second)
 
-	// ── Extract binaries ──────────────────────────────────────────────────
 	fmt.Println()
 	fmt.Println("Extracting binaries...")
 
@@ -153,7 +126,6 @@ func run(silent, doUninstall, deleteData bool) error {
 		fmt.Printf("  → %s\n", dest)
 	}
 
-	// ── Run setup ─────────────────────────────────────────────────────────
 	cfg := setup.Config{
 		DataDir:       chosenDataDir,
 		InstallDir:    chosenInstallDir,

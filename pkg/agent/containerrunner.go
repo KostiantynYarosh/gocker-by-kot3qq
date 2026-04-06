@@ -1,8 +1,5 @@
 //go:build linux
 
-// Package agent (containerrunner.go) manages the full lifecycle of one container
-// on the Linux side: OCI bundle creation, runc invocation, cgroup limits,
-// network namespace setup.
 package agent
 
 import (
@@ -21,46 +18,40 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// ContainerRecord holds all state for a single managed container.
 type ContainerRecord struct {
 	ID         string
-	BundleDir  string        // OCI bundle: config.json + rootfs symlink
-	OverlayDir string        // parent directory for overlay upper/work/merged
+	BundleDir  string
+	OverlayDir string
 	Overlay    *OverlayMount
-	logPath    string        // path to the container's stdout+stderr log file
+	logPath    string
 
-	Status     string // "created" | "running" | "exited" | "dead"
+	Status     string
 	PID        int
 	ExitCode   int
 	StartedAt  time.Time
 	FinishedAt time.Time
 
-	waitCh chan struct{} // closed when the container process exits
+	waitCh chan struct{}
 
-	// Networking (empty if network mode is "none").
 	NetworkID string
 	IP        string
 	NetnsPath string
 	Hostname  string
 }
 
-// Runner manages container lifecycles using runc.
 type Runner struct {
 	mu         sync.Mutex
 	containers map[string]*ContainerRecord
 
-	images  *ImageManager
-	netMgr  *NetManager
-	dataDir string // /var/lib/wingocker
-	runcPath string // path to runc binary
+	images   *ImageManager
+	netMgr   *NetManager
+	dataDir  string
+	runcPath string
 	log      *logrus.Logger
 }
 
-// RuncPath returns the resolved path to runc.
 func (r *Runner) RuncPath() string { return r.runcPath }
 
-// NewRunner creates a Runner.
-// runcPath can be empty — it will be located via PATH.
 func NewRunner(images *ImageManager, netMgr *NetManager, dataDir, runcPath string, log *logrus.Logger) *Runner {
 	if runcPath == "" {
 		if p, err := exec.LookPath("runc"); err == nil {
@@ -77,8 +68,6 @@ func NewRunner(images *ImageManager, netMgr *NetManager, dataDir, runcPath strin
 	}
 }
 
-// Create prepares the OCI bundle and overlay filesystem for a container.
-// It does NOT start the process.
 func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error {
 	img, err := r.images.Get(req.ImageRef)
 	if err != nil {
@@ -95,13 +84,11 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 		}
 	}
 
-	// Mount overlayfs — stack all image layers.
 	overlay, err := PrepareOverlay(overlayDir, req.ID, img.LayerDirs)
 	if err != nil {
 		return fmt.Errorf("runner create: overlay: %w", err)
 	}
 
-	// Resolve the command to run.
 	cmd := req.Cmd
 	entrypoint := req.Entrypoint
 	if len(entrypoint) == 0 {
@@ -125,13 +112,11 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 
 	env := mergeEnvs(img.Config.Env, req.Env)
 
-	// Resolve hostname.
 	hostname := req.Hostname
 	if hostname == "" {
 		hostname = req.ID[:12]
 	}
 
-	// Network setup.
 	var containerIP, netnsPath, networkID string
 	if req.NetworkName != "" && req.NetworkName != "none" {
 		netName := req.NetworkName
@@ -144,15 +129,13 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 		} else {
 			networkID = net.ID
 			var err error
-			containerIP, netnsPath, err = r.netMgr.SetupContainerNetwork(req.ID, net.ID)
+			containerIP, netnsPath, err = r.netMgr.SetupContainerNetwork(req.ID, net.ID, hostname)
 			if err != nil {
 				return fmt.Errorf("runner create: network: %w", err)
 			}
 		}
 	}
 
-	// Write /etc/resolv.conf, /etc/hostname, /etc/hosts into a per-container dir
-	// and bind-mount them into the container so DNS works at runtime.
 	etcDir := filepath.Join(containerDir, "etc")
 	if err := os.MkdirAll(etcDir, 0755); err != nil {
 		return fmt.Errorf("runner create: mkdir etc: %w", err)
@@ -160,8 +143,6 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 	writeEtcFiles(etcDir, hostname, containerIP, r.netMgr, networkID, req.ID)
 	allMounts := append(req.Mounts, buildEtcMounts(etcDir, containerIP)...)
 
-	// Build the OCI runtime spec.
-	// Pass the overlay merged dir as an absolute path — runc rejects symlinks.
 	spec := buildSpec(req.ID, overlay.MergedDir, fullCmd, env, workDir, req.User, req.Tty, allMounts, req.MemoryBytes, req.CPUShares, hostname, netnsPath)
 
 	specJSON, err := json.MarshalIndent(spec, "", "  ")
@@ -192,7 +173,6 @@ func (r *Runner) Create(ctx context.Context, req *CreateContainerRequest) error 
 	return nil
 }
 
-// Start runs `runc run` for the container.
 func (r *Runner) Start(ctx context.Context, id string) error {
 	r.mu.Lock()
 	rec, ok := r.containers[id]
@@ -201,7 +181,6 @@ func (r *Runner) Start(ctx context.Context, id string) error {
 		return fmt.Errorf("runner: container %s not found", id)
 	}
 
-	// Create the log file that captures the container's stdout+stderr.
 	logPath := filepath.Join(r.dataDir, "containers", id, "stdout.log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
 		return fmt.Errorf("runner: mkdir log: %w", err)
@@ -211,19 +190,15 @@ func (r *Runner) Start(ctx context.Context, id string) error {
 		return fmt.Errorf("runner: open log: %w", err)
 	}
 
-	// Reset waitCh so a restarted container doesn't double-close the old one.
 	r.mu.Lock()
 	rec.waitCh = make(chan struct{})
 	r.mu.Unlock()
 
-	// Remove any stale runc state from a previous run so runc run succeeds.
 	exec.Command(r.runcPath,
 		"--root", filepath.Join(r.dataDir, "runc-state"),
 		"delete", "--force", id,
 	).Run()
 
-	// Run runc without --detach so we can capture stdout/stderr.
-	// The process is managed in a goroutine; Start() returns once runc starts.
 	cmd := exec.Command(r.runcPath,
 		"--root", filepath.Join(r.dataDir, "runc-state"),
 		"run",
@@ -244,7 +219,6 @@ func (r *Runner) Start(ctx context.Context, id string) error {
 	rec.StartedAt = time.Now()
 	rec.logPath = logPath
 
-	// Wait for the container process in the background.
 	go func() {
 		defer logFile.Close()
 		cmd.Wait()
@@ -259,8 +233,10 @@ func (r *Runner) Start(ctx context.Context, id string) error {
 	return nil
 }
 
-// Logs returns a ReadCloser streaming the container's captured stdout+stderr.
-func (r *Runner) Logs(id string) (interface{ Read([]byte) (int, error); Close() error }, error) {
+func (r *Runner) Logs(id string) (interface {
+	Read([]byte) (int, error)
+	Close() error
+}, error) {
 	r.mu.Lock()
 	rec, ok := r.containers[id]
 	r.mu.Unlock()
@@ -273,7 +249,6 @@ func (r *Runner) Logs(id string) (interface{ Read([]byte) (int, error); Close() 
 	return os.Open(rec.logPath)
 }
 
-// Wait blocks until the container exits and returns its exit code.
 func (r *Runner) Wait(ctx context.Context, id string) (int, error) {
 	r.mu.Lock()
 	rec, ok := r.containers[id]
@@ -289,7 +264,6 @@ func (r *Runner) Wait(ctx context.Context, id string) (int, error) {
 	}
 }
 
-// Stop sends SIGTERM then SIGKILL after timeoutSec.
 func (r *Runner) Stop(ctx context.Context, id string, timeoutSec int) error {
 	if err := r.runcKill(id, "SIGTERM"); err != nil {
 		return err
@@ -310,15 +284,12 @@ func (r *Runner) Stop(ctx context.Context, id string, timeoutSec int) error {
 	}
 }
 
-// Kill sends SIGKILL.
 func (r *Runner) Kill(_ context.Context, id string) error {
 	return r.runcKill(id, "SIGKILL")
 }
 
-// Remove deletes the container from runc's state, unmounts overlayfs, and
-// removes the container directory.
 func (r *Runner) Remove(_ context.Context, id string) error {
-	// runc delete cleans up the state directory entry.
+
 	exec.Command(r.runcPath,
 		"--root", filepath.Join(r.dataDir, "runc-state"),
 		"delete", "--force", id,
@@ -332,9 +303,9 @@ func (r *Runner) Remove(_ context.Context, id string) error {
 	r.mu.Unlock()
 
 	if ok {
-		// Tear down networking before removing the overlay.
+
 		if rec.NetworkID != "" {
-			r.netMgr.TeardownContainerNetwork(id, rec.NetworkID) //nolint:errcheck
+			r.netMgr.TeardownContainerNetwork(id, rec.NetworkID)
 		}
 		if rec.Overlay != nil {
 			containerDir := filepath.Join(r.dataDir, "containers", id)
@@ -345,7 +316,6 @@ func (r *Runner) Remove(_ context.Context, id string) error {
 	return nil
 }
 
-// Exec runs a new process inside an already-running container using `runc exec`.
 func (r *Runner) Exec(ctx context.Context, id string, req *ExecRequest) (int, error) {
 	processSpec := specs.Process{
 		Args: req.Cmd,
@@ -386,7 +356,6 @@ func (r *Runner) Exec(ctx context.Context, id string, req *ExecRequest) (int, er
 	return 0, nil
 }
 
-// State returns the current state of a container.
 func (r *Runner) State(id string) (*ContainerRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -396,8 +365,6 @@ func (r *Runner) State(id string) (*ContainerRecord, error) {
 	}
 	return rec, nil
 }
-
-// ─── Private helpers ──────────────────────────────────────────────────────────
 
 func (r *Runner) runcKill(id, signal string) error {
 	cmd := exec.Command(r.runcPath,
@@ -409,7 +376,7 @@ func (r *Runner) runcKill(id, signal string) error {
 		lower := strings.ToLower(string(out))
 		if strings.Contains(lower, "does not exist") ||
 			strings.Contains(lower, "container not found") {
-			return nil // already gone — treat as success
+			return nil
 		}
 		return fmt.Errorf("runner: runc kill %s %s: %w\n%s", id, signal, err, out)
 	}
@@ -433,14 +400,14 @@ func (r *Runner) runcPID(id string) int {
 
 func (r *Runner) waitForExit(rec *ContainerRecord) {
 	defer close(rec.waitCh)
-	// Poll runc state until the container is no longer running.
+
 	for {
 		out, err := exec.Command(r.runcPath,
 			"--root", filepath.Join(r.dataDir, "runc-state"),
 			"state", rec.ID,
 		).Output()
 		if err != nil {
-			// runc state errors when the container is gone.
+
 			break
 		}
 		var state struct {
@@ -455,7 +422,6 @@ func (r *Runner) waitForExit(rec *ContainerRecord) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	// Read exit code from runc wait.
 	out, err := exec.Command(r.runcPath,
 		"--root", filepath.Join(r.dataDir, "runc-state"),
 		"delete", rec.ID,
@@ -467,29 +433,21 @@ func (r *Runner) waitForExit(rec *ContainerRecord) {
 	rec.FinishedAt = time.Now()
 }
 
-// writeEtcFiles writes resolv.conf, hostname, and hosts into etcDir.
 func writeEtcFiles(etcDir, hostname, ip string, nm *NetManager, networkID, containerID string) {
-	os.WriteFile(etcDir+"/resolv.conf", []byte("nameserver 8.8.8.8\nnameserver 8.8.4.4\n"), 0644) //nolint:errcheck
-	os.WriteFile(etcDir+"/hostname", []byte(hostname+"\n"), 0644)                                   //nolint:errcheck
+	os.WriteFile(etcDir+"/resolv.conf", []byte("nameserver 8.8.8.8\nnameserver 8.8.4.4\n"), 0644)
+	os.WriteFile(etcDir+"/hostname", []byte(hostname+"\n"), 0644)
 
 	var b strings.Builder
 	b.WriteString("127.0.0.1\tlocalhost\n")
 	if ip != "" {
 		b.WriteString(ip + "\t" + hostname + "\n")
-		for peerID, peerIP := range nm.GetPeers(networkID, containerID) {
-			peerHost := peerID
-			if len(peerHost) > 12 {
-				peerHost = peerHost[:12]
-			}
-			b.WriteString(peerIP + "\t" + peerHost + "\n")
+		for _, peer := range nm.GetPeers(networkID, containerID) {
+			b.WriteString(peer.IP + "\t" + peer.Hostname + "\n")
 		}
 	}
-	os.WriteFile(etcDir+"/hosts", []byte(b.String()), 0644) //nolint:errcheck
+	os.WriteFile(etcDir+"/hosts", []byte(b.String()), 0644)
 }
 
-// buildEtcMounts returns bind mounts for /etc/{resolv.conf,hostname,hosts}
-// when the container has a network IP. Without networking these files are
-// left as the image provides them.
 func buildEtcMounts(etcDir, ip string) []Mount {
 	if ip == "" {
 		return nil
@@ -501,7 +459,6 @@ func buildEtcMounts(etcDir, ip string) []Mount {
 	}
 }
 
-// buildSpec constructs a minimal OCI runtime spec for Linux containers.
 func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, tty bool, mounts []Mount, memBytes, cpuShares int64, hostname, netnsPath string) *specs.Spec {
 	spec := &specs.Spec{
 		Version: specs.Version,
@@ -546,7 +503,6 @@ func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, t
 		},
 	}
 
-	// Apply resource limits.
 	if memBytes > 0 || cpuShares > 0 {
 		spec.Linux.Resources = &specs.LinuxResources{}
 		if memBytes > 0 {
@@ -561,9 +517,8 @@ func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, t
 		}
 	}
 
-	// Apply user.
 	if user != "" {
-		// Simplified: parse "uid:gid" or just "uid".
+
 		parts := splitUser(user)
 		if uid, err := strconv.ParseUint(parts[0], 10, 32); err == nil {
 			spec.Process.User.UID = uint32(uid)
@@ -578,9 +533,6 @@ func buildSpec(id, rootfsPath string, cmd, env []string, workDir, user string, t
 	return spec
 }
 
-// networkNamespace returns a NetworkNamespace spec entry. If path is non-empty
-// the container joins the pre-configured named netns; otherwise a fresh empty
-// namespace is created (no network connectivity).
 func networkNamespace(path string) specs.LinuxNamespace {
 	ns := specs.LinuxNamespace{Type: specs.NetworkNamespace}
 	if path != "" {

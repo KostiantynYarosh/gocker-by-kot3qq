@@ -1,13 +1,5 @@
 //go:build windows
 
-// Package setup implements the one-time setup flow for wingocker.
-// It does everything Docker Desktop's installer does automatically:
-//  1. Enables WSL2 Windows features
-//  2. Downloads and imports a minimal Alpine Linux WSL2 distro
-//  3. Downloads and installs runc inside the distro
-//  4. Installs the wingocker-agent binary inside the distro
-//  5. Registers wingockerd.exe as a Windows Service (auto-start)
-//  6. Adds the install directory to the system PATH
 package setup
 
 import (
@@ -18,36 +10,23 @@ import (
 	"path/filepath"
 )
 
-// Config holds all paths and settings for the setup process.
 type Config struct {
-	// DataDir is the root data directory, e.g. C:\ProgramData\wingocker
 	DataDir string
 
-	// InstallDir is where the binaries live, e.g. C:\Program Files\wingocker
 	InstallDir string
 
-	// DaemonExePath is the full path to wingockerd.exe
 	DaemonExePath string
 
-	// AgentBinPath is the full path to the Linux wingocker-agent binary
 	AgentBinPath string
 
-	// SkipService skips Windows Service registration (useful in dev)
 	SkipService bool
 
-	// SkipPath skips adding to PATH
 	SkipPath bool
 }
 
-// DefaultConfig returns a Config with sensible defaults.
-// The install directory defaults to the directory containing the running executable,
-// so binaries sitting next to wingocker.exe are found automatically.
 func DefaultConfig() Config {
 	dataDir := `C:\ProgramData\wingocker`
 
-	// Use the directory of the currently running executable as the install dir.
-	// This means wherever the user put wingocker.exe, we look there for the
-	// other binaries (wingockerd.exe, wingocker-agent).
 	installDir := `C:\Program Files\wingocker`
 	if exe, err := os.Executable(); err == nil {
 		installDir = filepath.Dir(exe)
@@ -61,8 +40,6 @@ func DefaultConfig() Config {
 	}
 }
 
-// Run executes the full setup sequence, printing each step to stdout.
-// It must be run as Administrator.
 func Run(ctx context.Context, cfg Config) error {
 	pr := func(msg string) { fmt.Println(" →", msg) }
 
@@ -72,7 +49,6 @@ func Run(ctx context.Context, cfg Config) error {
 	fmt.Println("╚══════════════════════════════════════╝")
 	fmt.Println()
 
-	// ── 1: Create directories ─────────────────────────────────────────────
 	fmt.Println("[1/6] Creating data directories...")
 	for _, d := range []string{
 		cfg.DataDir,
@@ -89,7 +65,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	pr("Done.")
 
-	// ── 2: Enable WSL2 ───────────────────────────────────────────────────
 	fmt.Println("[2/6] Enabling WSL2...")
 	needsReboot, err := enableWSL2(ctx, pr)
 	if err != nil {
@@ -103,25 +78,21 @@ func Run(ctx context.Context, cfg Config) error {
 		return nil
 	}
 
-	// ── 3: Import Alpine distro ───────────────────────────────────────────
 	fmt.Println("[3/6] Setting up WSL2 distro (Alpine Linux)...")
 	if err := importAlpineDistro(ctx, cfg.DataDir, pr); err != nil {
 		return fmt.Errorf("import distro: %w", err)
 	}
 
-	// ── 4: Install runc ───────────────────────────────────────────────────
 	fmt.Println("[4/6] Installing runc (OCI container runtime)...")
 	if err := installRunc(ctx, cfg.DataDir, pr); err != nil {
 		return fmt.Errorf("install runc: %w", err)
 	}
 
-	// ── 5: Install agent ──────────────────────────────────────────────────
 	fmt.Println("[5/6] Installing wingocker-agent into WSL2...")
 	if err := installAgent(ctx, cfg.AgentBinPath, pr); err != nil {
 		return fmt.Errorf("install agent: %w", err)
 	}
 
-	// ── 6: Windows Service ────────────────────────────────────────────────
 	if !cfg.SkipService {
 		fmt.Println("[6/6] Registering Windows Service...")
 		if err := installService(ctx, cfg.DaemonExePath, cfg.DataDir, pr); err != nil {
@@ -131,7 +102,6 @@ func Run(ctx context.Context, cfg Config) error {
 		fmt.Println("[6/6] Skipping service registration (--skip-service).")
 	}
 
-	// ── PATH ──────────────────────────────────────────────────────────────
 	if !cfg.SkipPath {
 		if err := addToPath(ctx, cfg.InstallDir, pr); err != nil {
 			fmt.Printf("  ⚠  Could not add to PATH: %v\n", err)
@@ -139,7 +109,6 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 
-	// ── Done ──────────────────────────────────────────────────────────────
 	fmt.Println()
 	fmt.Println("╔══════════════════════════════════════════════════════╗")
 	fmt.Println("║  Wingocker setup complete!                           ║")
@@ -155,8 +124,6 @@ func Run(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-// Uninstall stops the service, removes the WSL2 distro, and optionally
-// deletes all data.
 func Uninstall(ctx context.Context, deleteData bool, pr func(string)) error {
 	if err := uninstallService(ctx, pr); err != nil {
 		return err

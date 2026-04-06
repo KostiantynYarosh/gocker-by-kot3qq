@@ -1,6 +1,3 @@
-// Package network manages network metadata on the Windows daemon side.
-// Actual container networking (bridge setup, veth pairs, iptables NAT) is handled
-// by the Linux agent running inside WSL2.
 package network
 
 import (
@@ -24,8 +21,6 @@ const (
 
 var ErrNotFound = errors.New("network: not found")
 
-// Manager stores network metadata in bbolt.
-// It does NOT make any OS-level networking calls — those happen inside WSL2.
 type Manager struct {
 	mu       sync.RWMutex
 	networks map[string]*types.Network
@@ -34,7 +29,6 @@ type Manager struct {
 	log *logrus.Logger
 }
 
-// NewManager loads existing network records and ensures the default network exists.
 func NewManager(db *storage.Store, log *logrus.Logger) (*Manager, error) {
 	m := &Manager{
 		networks: make(map[string]*types.Network),
@@ -48,7 +42,6 @@ func NewManager(db *storage.Store, log *logrus.Logger) (*Manager, error) {
 	return m, nil
 }
 
-// CreateNetwork records a new network in the database.
 func (m *Manager) CreateNetwork(name, driver, subnet, gateway string, labels map[string]string) (*types.Network, error) {
 	if _, err := m.Get(name); err == nil {
 		return nil, fmt.Errorf("network %q already exists", name)
@@ -84,7 +77,6 @@ func (m *Manager) CreateNetwork(name, driver, subnet, gateway string, labels map
 	return n, nil
 }
 
-// RemoveNetwork deletes a network record.
 func (m *Manager) RemoveNetwork(idOrName string) error {
 	n, err := m.Get(idOrName)
 	if err != nil {
@@ -97,7 +89,6 @@ func (m *Manager) RemoveNetwork(idOrName string) error {
 	return nil
 }
 
-// Get returns a network by full ID, short-ID prefix, or name.
 func (m *Manager) Get(idOrName string) (*types.Network, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -110,7 +101,6 @@ func (m *Manager) Get(idOrName string) (*types.Network, error) {
 	return nil, ErrNotFound
 }
 
-// List returns all networks.
 func (m *Manager) List() []*types.Network {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

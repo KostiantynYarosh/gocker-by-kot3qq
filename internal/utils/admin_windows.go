@@ -4,7 +4,6 @@ package utils
 
 import "golang.org/x/sys/windows"
 
-// IsAdmin returns true when the process is running as Administrator.
 func IsAdmin() bool {
 	adminSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
 	if err != nil {

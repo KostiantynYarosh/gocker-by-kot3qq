@@ -11,18 +11,14 @@ import (
 	"strconv"
 )
 
-// ProgressFunc is called periodically during a download with bytes downloaded
-// and total bytes (-1 if unknown).
 type ProgressFunc func(downloaded, total int64)
 
-// Download fetches url and saves it to destPath, calling progress as data arrives.
-// If destPath already exists and matches the expected size, the download is skipped.
 func Download(url, destPath string, progress ProgressFunc) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 		return err
 	}
 
-	resp, err := http.Get(url) //nolint:gosec — URLs are hardcoded constants
+	resp, err := http.Get(url)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", url, err)
 	}
@@ -37,13 +33,12 @@ func Download(url, destPath string, progress ProgressFunc) error {
 		total, _ = strconv.ParseInt(cl, 10, 64)
 	}
 
-	// Check if already downloaded (same size).
 	if total > 0 {
 		if info, err := os.Stat(destPath); err == nil && info.Size() == total {
 			if progress != nil {
 				progress(total, total)
 			}
-			return nil // already present
+			return nil
 		}
 	}
 
@@ -82,7 +77,6 @@ func Download(url, destPath string, progress ProgressFunc) error {
 	return os.Rename(tmp, destPath)
 }
 
-// humanBytes formats a byte count as a human-readable string.
 func humanBytes(b int64) string {
 	const (
 		KB = 1024

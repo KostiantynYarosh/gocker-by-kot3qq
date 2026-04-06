@@ -13,31 +13,23 @@ import (
 )
 
 const (
-	// Alpine minirootfs — a ~3 MB tarball that becomes our WSL2 distro.
 	alpineRootfsURL = "https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/x86_64/alpine-minirootfs-3.19.1-x86_64.tar.gz"
 
-	// runc static binary from the official GitHub release.
 	runcURL     = "https://github.com/opencontainers/runc/releases/download/v1.1.14/runc.amd64"
 	runcVersion = "v1.1.14"
 
-	// WSL2 Linux kernel update package (Microsoft official).
 	wsl2KernelURL = "https://wslstorestorage.blob.core.windows.net/wslblob/wsl_update_x64.msi"
 
 	wslDistro = "wingocker"
 )
 
-// enableWSL2 enables the WSL and VirtualMachinePlatform Windows features,
-// then sets WSL default version to 2.
-// Returns true if a reboot is required.
 func enableWSL2(ctx context.Context, print func(string)) (needsReboot bool, err error) {
 	print("Checking WSL2 status...")
 
-	// Check if wsl.exe exists and WSL2 is already set up.
 	if _, err := exec.LookPath("wsl.exe"); err == nil {
 		out, _ := exec.CommandContext(ctx, "wsl.exe", "--status").CombinedOutput()
 		if bytes.Contains(out, []byte("2")) || bytes.Contains(out, []byte("Default Version: 2")) {
-			// Features are on but the kernel package may still be missing.
-			// installWSL2Kernel is safe to call even when already up to date.
+
 			print("WSL2 features already enabled, ensuring kernel is installed...")
 			if err := installWSL2Kernel(ctx, print); err != nil {
 				return false, fmt.Errorf("install WSL2 kernel: %w", err)
@@ -61,24 +53,20 @@ func enableWSL2(ctx context.Context, print func(string)) (needsReboot bool, err 
 		return false, fmt.Errorf("install WSL2 kernel: %w", err)
 	}
 
-	// Set WSL default version to 2.
 	exec.CommandContext(ctx, "wsl.exe", "--set-default-version", "2").Run()
 
 	print("WSL2 features enabled. A reboot is required to continue.")
 	return true, nil
 }
 
-// installWSL2Kernel downloads and silently installs the WSL2 Linux kernel MSI
-// if it is not already present.
 func installWSL2Kernel(ctx context.Context, print func(string)) error {
-	// Try wsl --update first (available on Windows 11 / recent Win10).
+
 	if out, err := exec.CommandContext(ctx, "wsl.exe", "--update").CombinedOutput(); err == nil {
 		_ = out
 		print("WSL2 kernel updated via wsl --update.")
 		return nil
 	}
 
-	// Fall back: download the MSI and install it silently.
 	print("Downloading WSL2 Linux kernel update (~7 MB)...")
 	msiPath := os.TempDir() + `\wsl_update_x64.msi`
 	if err := Download(wsl2KernelURL, msiPath, func(dl, total int64) {
@@ -102,10 +90,8 @@ func installWSL2Kernel(ctx context.Context, print func(string)) error {
 	return nil
 }
 
-// importAlpineDistro downloads the Alpine rootfs tarball and imports it as
-// the "wingocker" WSL2 distro.
 func importAlpineDistro(ctx context.Context, dataDir string, print func(string)) error {
-	// Check if already imported.
+
 	if distroExists(ctx) {
 		print(fmt.Sprintf("WSL2 distro %q already exists, skipping import.", wslDistro))
 		return nil
@@ -123,7 +109,7 @@ func importAlpineDistro(ctx context.Context, dataDir string, print func(string))
 	}); err != nil {
 		return fmt.Errorf("download alpine rootfs: %w", err)
 	}
-	fmt.Println() // newline after progress
+	fmt.Println()
 
 	if err := os.MkdirAll(installDir, 0755); err != nil {
 		return err
@@ -137,14 +123,12 @@ func importAlpineDistro(ctx context.Context, dataDir string, print func(string))
 		return fmt.Errorf("wsl --import: %w\n%s", err, out)
 	}
 
-	// Basic Alpine setup: update apk, install essential packages.
 	print("Configuring Alpine distro (installing bash, util-linux, ca-certificates)...")
 	cmds := [][]string{
 		{"apk", "update"},
 		{"apk", "add", "--no-cache", "bash", "util-linux", "ca-certificates", "iptables", "kmod"},
 		{"mkdir", "-p", "/var/lib/wingocker", "/run"},
-		// Load overlay kernel module — WSL2 kernel has it built-in so modprobe
-		// may exit non-zero but the module will still be available.
+
 		{"sh", "-c", "modprobe overlay 2>/dev/null || true"},
 	}
 	for _, cmd := range cmds {
@@ -157,9 +141,8 @@ func importAlpineDistro(ctx context.Context, dataDir string, print func(string))
 	return nil
 }
 
-// installRunc downloads the static runc binary and places it inside the distro.
 func installRunc(ctx context.Context, dataDir string, print func(string)) error {
-	// Check if already installed.
+
 	if out, err := wslRun(ctx, "runc", "--version"); err == nil {
 		if bytes.Contains(out, []byte("runc")) {
 			print("runc already installed inside distro.")
@@ -178,7 +161,6 @@ func installRunc(ctx context.Context, dataDir string, print func(string)) error 
 	}
 	fmt.Println()
 
-	// Copy runc into the distro.
 	linuxSrc := windowsToWSLPath(runcLocal)
 	print("Installing runc into distro...")
 	cmds := [][]string{
@@ -191,7 +173,6 @@ func installRunc(ctx context.Context, dataDir string, print func(string)) error 
 		}
 	}
 
-	// Verify.
 	if out, err := wslRun(ctx, "runc", "--version"); err != nil || !bytes.Contains(out, []byte("runc")) {
 		return fmt.Errorf("runc verification failed: %s", out)
 	}
@@ -199,7 +180,6 @@ func installRunc(ctx context.Context, dataDir string, print func(string)) error 
 	return nil
 }
 
-// installAgent copies the wingocker-agent Linux binary into the distro.
 func installAgent(ctx context.Context, agentBinPath string, print func(string)) error {
 	if _, err := os.Stat(agentBinPath); err != nil {
 		return fmt.Errorf("agent binary not found at %s — run `make agent` first", agentBinPath)
@@ -222,8 +202,6 @@ func installAgent(ctx context.Context, agentBinPath string, print func(string)) 
 	return nil
 }
 
-// dismEnableFeature runs DISM to enable a Windows feature.
-// Exit code 3010 (ERROR_SUCCESS_REBOOT_REQUIRED) is treated as success.
 func dismEnableFeature(ctx context.Context, feature string) error {
 	cmd := exec.CommandContext(ctx,
 		"dism.exe", "/online", "/enable-feature",
@@ -232,7 +210,7 @@ func dismEnableFeature(ctx context.Context, feature string) error {
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		// 3010 = ERROR_SUCCESS_REBOOT_REQUIRED — feature enabled, reboot needed.
+
 		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 3010 {
 			return nil
 		}
@@ -240,8 +218,6 @@ func dismEnableFeature(ctx context.Context, feature string) error {
 	}
 	return nil
 }
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 func distroExists(ctx context.Context) bool {
 	out, err := exec.CommandContext(ctx, "wsl.exe", "--list", "--quiet").CombinedOutput()
@@ -263,7 +239,6 @@ func wslRun(ctx context.Context, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, "wsl.exe", wslArgs...).CombinedOutput()
 }
 
-// windowsToWSLPath converts C:\foo\bar → /mnt/c/foo/bar
 func windowsToWSLPath(p string) string {
 	if len(p) >= 3 && p[1] == ':' {
 		drive := strings.ToLower(string(p[0]))

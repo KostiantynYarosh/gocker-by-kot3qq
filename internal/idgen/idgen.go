@@ -1,4 +1,3 @@
-// Package idgen generates container/image IDs and random human-friendly names.
 package idgen
 
 import (
@@ -7,7 +6,6 @@ import (
 	"fmt"
 )
 
-// adjectives and nouns used to generate friendly container names like "happy_einstein".
 var adjectives = []string{
 	"admiring", "adoring", "affectionate", "agitated", "amazing",
 	"angry", "awesome", "blissful", "bold", "boring",
@@ -80,7 +78,6 @@ var nouns = []string{
 	"yonath", "zhukovsky",
 }
 
-// NewID generates a 64-character hex string (like a sha256 digest without the prefix).
 func NewID() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -89,7 +86,6 @@ func NewID() string {
 	return hex.EncodeToString(b)
 }
 
-// ShortID returns the first 12 characters of a full ID.
 func ShortID(id string) string {
 	if len(id) <= 12 {
 		return id
@@ -97,7 +93,6 @@ func ShortID(id string) string {
 	return id[:12]
 }
 
-// NewName generates a random friendly name like "happy_einstein".
 func NewName() string {
 	adj := randomElement(adjectives)
 	noun := randomElement(nouns)

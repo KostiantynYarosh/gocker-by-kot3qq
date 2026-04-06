@@ -18,40 +18,31 @@ import (
 	"github.com/wingocker/wingocker/pkg/types"
 )
 
-// PullOptions configures a Pull operation.
 type PullOptions struct {
-	// Auth credentials for private registries.
 	Username string
 	Password string
-	// ProgressWriter receives human-readable progress lines, may be nil.
+
 	ProgressWriter io.Writer
 }
 
-// Puller pulls images from OCI-compatible registries and stores them locally.
 type Puller struct {
 	store *Store
 	log   *logrus.Logger
 }
 
-// NewPuller creates a Puller backed by store.
 func NewPuller(store *Store, log *logrus.Logger) *Puller {
 	return &Puller{store: store, log: log}
 }
 
-// Pull downloads the image identified by ref (e.g. "nginx:latest",
-// "mcr.microsoft.com/windows/nanoserver:ltsc2022") and stores it locally.
-// Returns the resulting *types.Image.
 func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types.Image, error) {
 	p.log.WithField("ref", ref).Info("pulling image")
 	p.progress(opts.ProgressWriter, "Pulling from %s\n", ref)
 
-	// Parse the reference.
 	nameRef, err := name.ParseReference(ref)
 	if err != nil {
 		return nil, fmt.Errorf("pull: invalid ref %q: %w", ref, err)
 	}
 
-	// Build authenticator.
 	auth := authn.Anonymous
 	if opts.Username != "" {
 		auth = authn.FromConfig(authn.AuthConfig{
@@ -60,7 +51,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 		})
 	}
 
-	// Fetch image manifest from registry.
 	img, err := remote.Image(nameRef,
 		remote.WithAuth(auth),
 		remote.WithContext(ctx),
@@ -69,7 +59,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 		return nil, fmt.Errorf("pull: fetch manifest for %s: %w", ref, err)
 	}
 
-	// Read manifest and config.
 	manifest, err := img.Manifest()
 	if err != nil {
 		return nil, fmt.Errorf("pull: read manifest: %w", err)
@@ -88,13 +77,11 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 
 	imageID := strings.TrimPrefix(digest.String(), "sha256:")
 
-	// Check if already present.
 	if existing, err := p.store.Get(imageID[:12]); err == nil {
 		p.progress(opts.ProgressWriter, "Already up to date: %s\n", existing.ID[:12])
 		return existing, nil
 	}
 
-	// Download layers in parallel (max 3 concurrent).
 	layers, err := img.Layers()
 	if err != nil {
 		return nil, fmt.Errorf("pull: list layers: %w", err)
@@ -132,7 +119,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 			layerDir := p.store.LayerDir(digestStr)
 			blobPath := p.store.BlobPath(digestStr)
 
-			// Skip if already extracted.
 			if utils.DirExists(layerDir) {
 				p.progress(opts.ProgressWriter, "Layer %s: already present\n", digestStr[:19])
 				typeLayerInfos[idx] = types.ImageLayer{
@@ -146,7 +132,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 
 			p.progress(opts.ProgressWriter, "Pulling layer %s...\n", digestStr[:19])
 
-			// Download compressed blob.
 			rc, e := l.Compressed()
 			if e != nil {
 				errs[idx] = e
@@ -166,10 +151,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 			}
 			blob.Close()
 
-			// Extract the tar.gz into the layer directory.
-			// NOTE: For proper Windows container support this should call
-			// hcsshim.ImportLayer instead of manual extraction. The manual
-			// path here works for simple filesystem-based containers.
 			if e = utils.EnsureDir(layerDir); e != nil {
 				errs[idx] = e
 				return
@@ -181,8 +162,7 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 			}
 			defer blobFile.Close()
 			if e = utils.ExtractTarGz(blobFile, layerDir); e != nil {
-				// Non-fatal on Windows — the extraction may partially fail
-				// for Linux images (unsupported file types). Log and continue.
+
 				p.log.WithError(e).Warnf("layer %s: partial extraction (ok for Windows-native images)", digestStr[:12])
 			}
 
@@ -203,7 +183,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 		}
 	}
 
-	// Build types.Image from the OCI config.
 	cfg := types.ImageConfig{
 		Cmd:        cfgFile.Config.Cmd,
 		Entrypoint: cfgFile.Config.Entrypoint,
@@ -213,7 +192,6 @@ func (p *Puller) Pull(ctx context.Context, ref string, opts PullOptions) (*types
 		Labels:     cfgFile.Config.Labels,
 	}
 
-	// Convert ExposedPorts map.
 	if cfgFile.Config.ExposedPorts != nil {
 		cfg.ExposedPorts = make(map[string]struct{})
 		for p := range cfgFile.Config.ExposedPorts {

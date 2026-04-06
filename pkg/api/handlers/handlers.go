@@ -1,4 +1,3 @@
-// Package handlers implements the HTTP handler functions for the wingocker API.
 package handlers
 
 import (
@@ -21,7 +20,6 @@ import (
 	"github.com/wingocker/wingocker/pkg/volume"
 )
 
-// Deps groups manager dependencies needed by handlers.
 type Deps struct {
 	Containers *container.Manager
 	Images     *image.Store
@@ -31,18 +29,14 @@ type Deps struct {
 	Runtime    runtime.Runtime
 }
 
-// Handler holds all handler methods.
 type Handler struct {
 	deps Deps
 	log  *logrus.Logger
 }
 
-// New creates a Handler.
 func New(deps Deps, log *logrus.Logger) *Handler {
 	return &Handler{deps: deps, log: log}
 }
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -61,8 +55,6 @@ func readJSON(r *http.Request, v interface{}) error {
 func pathParam(r *http.Request, key string) string {
 	return r.PathValue(key)
 }
-
-// ── System ───────────────────────────────────────────────────────────────────
 
 func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
@@ -99,8 +91,6 @@ func (h *Handler) Info(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ── Containers ───────────────────────────────────────────────────────────────
-
 func (h *Handler) ContainerList(w http.ResponseWriter, r *http.Request) {
 	all := r.URL.Query().Get("all") == "1" || r.URL.Query().Get("all") == "true"
 	containers := h.deps.Containers.List(all)
@@ -121,10 +111,10 @@ func (h *Handler) ContainerCreate(w http.ResponseWriter, r *http.Request) {
 		Tty        bool              `json:"Tty"`
 		OpenStdin  bool              `json:"OpenStdin"`
 		HostConfig struct {
-			Memory      int64    `json:"Memory"`
-			CPUShares   int64    `json:"CpuShares"`
-			NetworkMode string   `json:"NetworkMode"`
-			Binds       []string `json:"Binds"`
+			Memory       int64    `json:"Memory"`
+			CPUShares    int64    `json:"CpuShares"`
+			NetworkMode  string   `json:"NetworkMode"`
+			Binds        []string `json:"Binds"`
 			PortBindings map[string][]struct {
 				HostIP   string `json:"HostIp"`
 				HostPort string `json:"HostPort"`
@@ -137,7 +127,6 @@ func (h *Handler) ContainerCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Convert port bindings.
 	var portBindings []types.PortBinding
 	for portProto, hostBindings := range body.HostConfig.PortBindings {
 		for _, hb := range hostBindings {
@@ -150,7 +139,6 @@ func (h *Handler) ContainerCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Convert Binds ("src:dst" or "src:dst:ro") to Mount entries.
 	var mounts []types.Mount
 	for _, bind := range body.HostConfig.Binds {
 		parts := splitN(bind, ':', 3)
@@ -305,13 +293,13 @@ func (h *Handler) ContainerExecCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Return a fake exec ID — actual exec happens in ExecStart.
+
 	execID := id + "-exec-" + strconv.FormatInt(time.Now().UnixNano(), 16)
 	writeJSON(w, http.StatusCreated, map[string]string{"Id": execID})
 }
 
 func (h *Handler) ContainerExecStart(w http.ResponseWriter, r *http.Request) {
-	// Simplified: the exec ID encodes the container ID before "-exec-".
+
 	execID := pathParam(r, "id")
 	containerID := execID
 	for i := range execID {
@@ -332,8 +320,6 @@ func (h *Handler) ContainerExecStart(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// ── Images ────────────────────────────────────────────────────────────────────
 
 func (h *Handler) ImageList(w http.ResponseWriter, r *http.Request) {
 	imgs, err := h.deps.Images.List()
@@ -363,17 +349,13 @@ func (h *Handler) ImagePull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ImageBuild(w http.ResponseWriter, r *http.Request) {
-	// Collect -t tags from the query string (repeatable).
+
 	tags := r.URL.Query()["t"]
 	dockerfileName := r.URL.Query().Get("dockerfile")
 	if dockerfileName == "" {
 		dockerfileName = "Dockerfile"
 	}
 
-	// The request body is a tar of the build context sent by the CLI.
-	// We need to pipe it to the agent, but first we must handle the case
-	// where the Dockerfile is embedded in the tar (not sent separately).
-	// Strategy: buffer the context tar to a temp file so the agent can re-read it.
 	tmp, err := os.CreateTemp("", "wingocker-build-*.tar")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "build: temp file: "+err.Error())
@@ -391,7 +373,6 @@ func (h *Handler) ImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate that the Dockerfile exists inside the context tar.
 	if err := checkDockerfileInTar(tmp, dockerfileName); err != nil {
 		writeError(w, http.StatusBadRequest, "build: "+err.Error())
 		return
@@ -401,7 +382,6 @@ func (h *Handler) ImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Stream build log back to the CLI.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
@@ -419,10 +399,8 @@ func (h *Handler) ImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Write the build log to the client.
 	fmt.Fprint(w, result.Log)
 
-	// Persist the image record in the Windows-side store.
 	img := &types.Image{
 		ID:        result.ImageID,
 		RepoTags:  result.RepoTags,
@@ -439,7 +417,6 @@ func (h *Handler) ImageBuild(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// checkDockerfileInTar verifies that name exists as an entry inside the tar.
 func checkDockerfileInTar(r io.ReadSeeker, name string) error {
 	tr := tar.NewReader(r)
 	for {
@@ -450,7 +427,7 @@ func checkDockerfileInTar(r io.ReadSeeker, name string) error {
 		if err != nil {
 			return fmt.Errorf("read context tar: %w", err)
 		}
-		// Normalise: strip leading ./
+
 		entry := filepath.ToSlash(hdr.Name)
 		if entry == name || entry == "./"+name {
 			return nil
@@ -478,8 +455,6 @@ func (h *Handler) ImageRemove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ── Networks ──────────────────────────────────────────────────────────────────
-
 func (h *Handler) NetworkList(w http.ResponseWriter, r *http.Request) {
 	nets := h.deps.Networks.List()
 	writeJSON(w, http.StatusOK, nets)
@@ -487,9 +462,9 @@ func (h *Handler) NetworkList(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) NetworkCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name    string            `json:"Name"`
-		Driver  string            `json:"Driver"`
-		IPAM    struct {
+		Name   string `json:"Name"`
+		Driver string `json:"Driver"`
+		IPAM   struct {
 			Config []struct {
 				Subnet  string `json:"Subnet"`
 				Gateway string `json:"Gateway"`
@@ -514,7 +489,7 @@ func (h *Handler) NetworkCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.Runtime.CreateNetwork(r.Context(), n.ID, n.Name, n.Subnet, n.Gateway); err != nil {
-		h.deps.Networks.RemoveNetwork(n.ID) // rollback metadata
+		h.deps.Networks.RemoveNetwork(n.ID)
 		writeError(w, http.StatusInternalServerError, "bridge setup: "+err.Error())
 		return
 	}
@@ -538,15 +513,13 @@ func (h *Handler) NetworkRemove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	h.deps.Runtime.RemoveNetwork(r.Context(), n.ID) // best-effort; ignore error
+	h.deps.Runtime.RemoveNetwork(r.Context(), n.ID)
 	if err := h.deps.Networks.RemoveNetwork(n.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// ── Volumes ───────────────────────────────────────────────────────────────────
 
 func (h *Handler) VolumeList(w http.ResponseWriter, r *http.Request) {
 	vols, err := h.deps.Volumes.List()
@@ -594,7 +567,6 @@ func (h *Handler) VolumeRemove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// splitN splits s by sep up to n parts.
 func splitN(s string, sep byte, n int) []string {
 	var parts []string
 	for len(parts) < n-1 {

@@ -19,21 +19,19 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// LocalImage is an image stored in the agent's local image store.
 type LocalImage struct {
-	ID           string            `json:"id"`
-	ShortID      string            `json:"short_id"`
-	RepoTags     []string          `json:"repo_tags"`
-	RepoDigests  []string          `json:"repo_digests"`
-	LayerDirs    []string          `json:"layer_dirs"`    // extracted layer paths, base→top
-	Config       ImageConfig       `json:"config"`
-	OS           string            `json:"os"`
-	Architecture string            `json:"architecture"`
-	Size         int64             `json:"size"`
-	CreatedAt    time.Time         `json:"created_at"`
+	ID           string      `json:"id"`
+	ShortID      string      `json:"short_id"`
+	RepoTags     []string    `json:"repo_tags"`
+	RepoDigests  []string    `json:"repo_digests"`
+	LayerDirs    []string    `json:"layer_dirs"`
+	Config       ImageConfig `json:"config"`
+	OS           string      `json:"os"`
+	Architecture string      `json:"architecture"`
+	Size         int64       `json:"size"`
+	CreatedAt    time.Time   `json:"created_at"`
 }
 
-// ImageConfig holds the runtime configuration extracted from the OCI config.
 type ImageConfig struct {
 	Cmd        []string          `json:"Cmd"`
 	Entrypoint []string          `json:"Entrypoint"`
@@ -43,22 +41,13 @@ type ImageConfig struct {
 	Labels     map[string]string `json:"Labels"`
 }
 
-// ImageManager pulls images from OCI registries and stores extracted layers
-// in the agent's data directory.
-//
-// Directory layout:
-//
-//	<dataDir>/images/blobs/<sha256>          — raw compressed layer tarballs
-//	<dataDir>/images/layers/<sha256>/        — extracted layer directories
-//	<dataDir>/images/metadata/<id>.json      — LocalImage JSON record
 type ImageManager struct {
-	mu       sync.RWMutex
-	images   map[string]*LocalImage // id → image
-	dataDir  string
-	log      *logrus.Logger
+	mu      sync.RWMutex
+	images  map[string]*LocalImage
+	dataDir string
+	log     *logrus.Logger
 }
 
-// NewImageManager creates an ImageManager rooted at dataDir/images.
 func NewImageManager(dataDir string, log *logrus.Logger) (*ImageManager, error) {
 	for _, sub := range []string{"blobs", "layers", "metadata"} {
 		if err := os.MkdirAll(filepath.Join(dataDir, "images", sub), 0755); err != nil {
@@ -76,13 +65,9 @@ func NewImageManager(dataDir string, log *logrus.Logger) (*ImageManager, error) 
 	return m, nil
 }
 
-// Pull downloads an image from a registry and stores it locally.
-// If the image already exists in the local store (e.g. built with `build`),
-// it is returned immediately without contacting the registry.
 func (m *ImageManager) Pull(ctx context.Context, ref, username, password string) (*LocalImage, error) {
 	m.log.WithField("ref", ref).Info("pulling image")
 
-	// Short-circuit: return local image if already present by tag or ID.
 	if existing, err := m.Get(ref); err == nil {
 		m.log.WithField("ref", ref).Info("image already present locally")
 		return existing, nil
@@ -112,7 +97,6 @@ func (m *ImageManager) Pull(ctx context.Context, ref, username, password string)
 	}
 	imageID := strings.TrimPrefix(digest.String(), "sha256:")
 
-	// Return cached image if already present.
 	if existing := m.getByID(imageID); existing != nil {
 		m.log.WithField("id", imageID[:12]).Info("image already present")
 		return existing, nil
@@ -128,7 +112,6 @@ func (m *ImageManager) Pull(ctx context.Context, ref, username, password string)
 		return nil, err
 	}
 
-	// Download and extract layers in parallel (max 3 concurrent).
 	sem := make(chan struct{}, 3)
 	errs := make([]error, len(layers))
 	layerDirs := make([]string, len(layers))
@@ -148,7 +131,6 @@ func (m *ImageManager) Pull(ctx context.Context, ref, username, password string)
 			}
 			layerDir := m.layerDir(d.Hex)
 
-			// Skip if already extracted.
 			if dirExists(layerDir) {
 				layerDirs[idx] = layerDir
 				return
@@ -221,18 +203,17 @@ func (m *ImageManager) Pull(ctx context.Context, ref, username, password string)
 	return local, nil
 }
 
-// Get returns a local image by full ID, short-ID prefix, or repo tag.
 func (m *ImageManager) Get(ref string) (*LocalImage, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, img := range m.images {
-		// Tag match.
+
 		for _, t := range img.RepoTags {
 			if t == ref || t == ref+":latest" {
 				return img, nil
 			}
 		}
-		// ID match (full or prefix).
+
 		if img.ID == ref || strings.HasPrefix(img.ID, ref) || strings.HasPrefix(img.ShortID, ref) {
 			return img, nil
 		}
@@ -240,7 +221,6 @@ func (m *ImageManager) Get(ref string) (*LocalImage, error) {
 	return nil, fmt.Errorf("imagemanager: %q not found", ref)
 }
 
-// List returns all local images.
 func (m *ImageManager) List() []*LocalImage {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -251,7 +231,6 @@ func (m *ImageManager) List() []*LocalImage {
 	return result
 }
 
-// Remove deletes the image metadata (does NOT delete shared layer directories).
 func (m *ImageManager) Remove(ref string) error {
 	img, err := m.Get(ref)
 	if err != nil {
@@ -263,8 +242,6 @@ func (m *ImageManager) Remove(ref string) error {
 	m.mu.Unlock()
 	return nil
 }
-
-// ─── Private helpers ──────────────────────────────────────────────────────────
 
 func (m *ImageManager) layerDir(hex string) string {
 	return filepath.Join(m.dataDir, "images", "layers", hex)
@@ -286,7 +263,7 @@ func (m *ImageManager) loadMetadata() error {
 	dir := filepath.Join(m.dataDir, "images", "metadata")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil // empty store is fine
+		return nil
 	}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {

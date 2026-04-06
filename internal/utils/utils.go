@@ -1,4 +1,3 @@
-// Package utils provides shared helper functions.
 package utils
 
 import (
@@ -11,24 +10,20 @@ import (
 	"strings"
 )
 
-// EnsureDir creates a directory and all parents if they don't already exist.
 func EnsureDir(path string) error {
 	return os.MkdirAll(path, 0755)
 }
 
-// FileExists returns true if path exists and is a regular file.
 func FileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }
 
-// DirExists returns true if path exists and is a directory.
 func DirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
 }
 
-// ExtractTarGz extracts a .tar.gz archive to destDir.
 func ExtractTarGz(src io.Reader, destDir string) error {
 	gz, err := gzip.NewReader(src)
 	if err != nil {
@@ -38,7 +33,6 @@ func ExtractTarGz(src io.Reader, destDir string) error {
 	return ExtractTar(gz, destDir)
 }
 
-// ExtractTar extracts a tar archive to destDir.
 func ExtractTar(src io.Reader, destDir string) error {
 	tr := tar.NewReader(src)
 	for {
@@ -50,7 +44,6 @@ func ExtractTar(src io.Reader, destDir string) error {
 			return fmt.Errorf("utils: tar read: %w", err)
 		}
 
-		// Clean the path to prevent directory traversal.
 		cleanName := filepath.Clean(hdr.Name)
 		if strings.HasPrefix(cleanName, "..") {
 			return fmt.Errorf("utils: suspicious tar path %q", hdr.Name)
@@ -77,13 +70,12 @@ func ExtractTar(src io.Reader, destDir string) error {
 			}
 			f.Close()
 		case tar.TypeSymlink:
-			// Skip symlinks on Windows — they require special permissions.
+
 		}
 	}
 	return nil
 }
 
-// TarDir creates a tar archive of dir and writes it to w.
 func TarDir(dir string, w io.Writer) error {
 	tw := tar.NewWriter(w)
 	defer tw.Close()
@@ -97,7 +89,7 @@ func TarDir(dir string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		// Normalize to forward slashes for tar portability.
+
 		rel = filepath.ToSlash(rel)
 
 		hdr, err := tar.FileInfoHeader(info, "")
@@ -122,8 +114,6 @@ func TarDir(dir string, w io.Writer) error {
 	})
 }
 
-// ParseEnvPair splits "KEY=VALUE" into ("KEY", "VALUE").
-// If there is no "=", the whole string is treated as the key with an empty value.
 func ParseEnvPair(pair string) (key, value string) {
 	idx := strings.IndexByte(pair, '=')
 	if idx < 0 {
@@ -132,7 +122,6 @@ func ParseEnvPair(pair string) (key, value string) {
 	return pair[:idx], pair[idx+1:]
 }
 
-// CopyFile copies src to dst, creating or truncating dst.
 func CopyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

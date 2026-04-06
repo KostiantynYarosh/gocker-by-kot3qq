@@ -12,11 +12,9 @@ import (
 	"syscall"
 )
 
-// extractTar extracts a tar stream into destDir, handling Linux-specific
-// file types (devices, symlinks, hard links, xattrs for opaque whiteouts).
 func extractTar(src io.Reader, destDir string) error {
 	tr := tar.NewReader(src)
-	// hardlink targets: tar name → host absolute path
+
 	links := map[string]string{}
 
 	for {
@@ -28,30 +26,26 @@ func extractTar(src io.Reader, destDir string) error {
 			return fmt.Errorf("tar: next: %w", err)
 		}
 
-		// Prevent directory traversal.
 		cleanName := filepath.Clean(hdr.Name)
 		if strings.HasPrefix(cleanName, "..") {
 			continue
 		}
 		target := filepath.Join(destDir, cleanName)
 
-		// Handle OCI overlay whiteout files.
-		// .wh.<name>  → delete <name> from lower layers (handled by overlayfs automatically)
-		// .wh..wh..opq → opaque directory (overlayfs handles via trusted.overlay.opaque xattr)
 		base := filepath.Base(cleanName)
 		if base == ".wh..wh..opq" {
-			// Set opaque xattr on the parent directory.
+
 			dir := filepath.Dir(target)
 			os.MkdirAll(dir, 0755)
 			syscall.Setxattr(dir, "trusted.overlay.opaque", []byte("y"), 0)
 			continue
 		}
 		if strings.HasPrefix(base, ".wh.") {
-			// Write a char-device whiteout (major=minor=0) at target path.
+
 			realName := strings.TrimPrefix(base, ".wh.")
 			whPath := filepath.Join(filepath.Dir(target), realName)
 			os.MkdirAll(filepath.Dir(whPath), 0755)
-			// overlayfs recognises char dev 0:0 as a whiteout.
+
 			syscall.Mknod(whPath, syscall.S_IFCHR, 0)
 			continue
 		}
@@ -81,13 +75,13 @@ func extractTar(src io.Reader, destDir string) error {
 
 		case tar.TypeSymlink:
 			os.MkdirAll(filepath.Dir(target), 0755)
-			os.Remove(target) // remove if exists
+			os.Remove(target)
 			if err := os.Symlink(hdr.Linkname, target); err != nil {
 				return err
 			}
 
 		case tar.TypeLink:
-			// Hard link — the link target must already be extracted.
+
 			linkSrc, ok := links[filepath.Clean(hdr.Linkname)]
 			if !ok {
 				linkSrc = filepath.Join(destDir, filepath.Clean(hdr.Linkname))

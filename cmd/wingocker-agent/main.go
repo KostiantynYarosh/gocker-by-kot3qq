@@ -1,11 +1,5 @@
 //go:build linux
 
-// Command wingocker-agent is the Linux daemon that runs inside the WSL2 distro.
-// It must be run as root (required for overlayfs, namespaces, and runc).
-//
-// Usage:
-//
-//	wingocker-agent --socket /run/wingocker-agent.sock --data-dir /var/lib/wingocker
 package main
 
 import (
@@ -30,10 +24,10 @@ func main() {
 
 func run() error {
 	socketPath := flag.String("socket", "/run/wingocker-agent.sock", "Unix socket path")
-	tcpAddr   := flag.String("tcp", ":2376", "TCP address to listen on (e.g. :2376). Set empty to disable.")
-	dataDir   := flag.String("data-dir", "/var/lib/wingocker", "Data directory")
-	logLevel  := flag.String("log-level", "info", "Log level: debug, info, warn, error")
-	runcPath  := flag.String("runc", "", "Path to runc binary (auto-detected if empty)")
+	tcpAddr := flag.String("tcp", ":2376", "TCP address to listen on (e.g. :2376). Set empty to disable.")
+	dataDir := flag.String("data-dir", "/var/lib/wingocker", "Data directory")
+	logLevel := flag.String("log-level", "info", "Log level: debug, info, warn, error")
+	runcPath := flag.String("runc", "", "Path to runc binary (auto-detected if empty)")
 	flag.Parse()
 
 	log := logrus.New()
@@ -48,7 +42,6 @@ func run() error {
 
 	log.Infof("wingocker-agent starting | data=%s socket=%s", *dataDir, *socketPath)
 
-	// Create data directories.
 	for _, d := range []string{
 		*dataDir,
 		*dataDir + "/images",
@@ -61,19 +54,16 @@ func run() error {
 		}
 	}
 
-	// Image manager.
 	images, err := agent.NewImageManager(*dataDir, log)
 	if err != nil {
 		return fmt.Errorf("image manager: %w", err)
 	}
 
-	// Network manager (bridge/veth/IPAM).
 	netMgr, err := agent.NewNetManager(*dataDir, log)
 	if err != nil {
 		return fmt.Errorf("network manager: %w", err)
 	}
 
-	// Container runner (runc).
 	runner := agent.NewRunner(images, netMgr, *dataDir, *runcPath, log)
 	if runner.RuncPath() == "" {
 		log.Warn("runc not found in PATH — container start will fail until runc is installed")
@@ -81,22 +71,19 @@ func run() error {
 		log.Infof("runc found at %s", runner.RuncPath())
 	}
 
-	// HTTP server.
 	srv := agent.NewServer(images, runner, netMgr, log)
 
-	// Signal handling.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	errCh := make(chan error, 1)
-	// Unix socket listener (used for local in-distro access).
+
 	go func() {
 		if err := srv.ListenAndServe(*socketPath); err != nil {
 			errCh <- fmt.Errorf("unix: %w", err)
 		}
 	}()
-	// TCP listener — WSL2 auto-forwards this port to Windows localhost,
-	// so the Windows daemon can reach us at http://localhost:2376.
+
 	if *tcpAddr != "" {
 		go func() {
 			if err := srv.ListenAndServeTCP(*tcpAddr); err != nil {

@@ -13,15 +13,10 @@ import (
 
 const taskName = "Wingockerd"
 
-// installService registers wingockerd.exe as a Windows Task Scheduler task
-// that runs at logon as the current user with elevated (admin) privileges.
-// Task Scheduler — unlike Windows Services — runs in the user session, which
-// gives it access to WSL2 (which is per-user and cannot run as SYSTEM).
 func installService(ctx context.Context, daemonExePath, dataDir string, print func(string)) error {
-	// Remove any previous task silently.
+
 	exec.CommandContext(ctx, "schtasks.exe", "/delete", "/tn", taskName, "/f").Run()
 
-	// Get the current username so the task runs in the right user session.
 	username := os.Getenv("USERNAME")
 	if username == "" {
 		username = os.Getenv("USER")
@@ -30,8 +25,6 @@ func installService(ctx context.Context, daemonExePath, dataDir string, print fu
 		return fmt.Errorf("could not determine current username from environment")
 	}
 
-	// Build the XML task definition so we get full control over all settings.
-	// Key flags: RunLevel=HighestAvailable (admin), LogonType=InteractiveToken (user session).
 	taskXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -67,7 +60,6 @@ func installService(ctx context.Context, daemonExePath, dataDir string, print fu
   </Actions>
 </Task>`, username, daemonExePath, dataDir)
 
-	// Write XML to a temp file.
 	xmlPath := os.TempDir() + `\wingockerd-task.xml`
 	if err := os.WriteFile(xmlPath, []byte(taskXML), 0644); err != nil {
 		return fmt.Errorf("write task xml: %w", err)
@@ -90,7 +82,6 @@ func installService(ctx context.Context, daemonExePath, dataDir string, print fu
 		return fmt.Errorf("schtasks run: %w\n%s", err, out)
 	}
 
-	// Wait for the named pipe to appear (daemon is ready).
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if daemonReachable() {
@@ -102,11 +93,10 @@ func installService(ctx context.Context, daemonExePath, dataDir string, print fu
 	return fmt.Errorf("daemon did not become reachable within 20 seconds")
 }
 
-// uninstallService stops and removes the Task Scheduler task.
 func uninstallService(ctx context.Context, print func(string)) error {
 	print(fmt.Sprintf("Stopping task %q...", taskName))
 	exec.CommandContext(ctx, "schtasks.exe", "/end", "/tn", taskName).Run()
-	// Also kill any running wingockerd.exe process.
+
 	exec.CommandContext(ctx, "taskkill.exe", "/f", "/im", "wingockerd.exe").Run()
 	time.Sleep(time.Second)
 
@@ -119,13 +109,11 @@ func uninstallService(ctx context.Context, print func(string)) error {
 	return nil
 }
 
-// daemonReachable returns true when the wingockerd named pipe is accepting connections.
 func daemonReachable() bool {
 	_, err := os.Stat(`\\.\pipe\wingocker`)
 	return err == nil
 }
 
-// addToPath adds dir to the system PATH using PowerShell.
 func addToPath(ctx context.Context, dir string, print func(string)) error {
 	script := fmt.Sprintf(`
 $dir  = '%s'

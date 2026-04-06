@@ -1,17 +1,3 @@
-// Command wingocker is the CLI client for the wingocker daemon.
-// It communicates with wingockerd over a Windows Named Pipe.
-//
-// Usage:
-//
-//	wingocker [COMMAND] [OPTIONS]
-//
-// Examples:
-//
-//	wingocker pull mcr.microsoft.com/windows/nanoserver:ltsc2022
-//	wingocker run --name web mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd /c echo hello
-//	wingocker ps
-//	wingocker stop web
-//	wingocker rm web
 package main
 
 import (
@@ -65,8 +51,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// ── HTTP client over Named Pipe ───────────────────────────────────────────────
 
 func newClient() *http.Client {
 	return &http.Client{
@@ -136,8 +120,6 @@ func doDelete(path string) error {
 	return nil
 }
 
-// ── Commands ──────────────────────────────────────────────────────────────────
-
 func newBuildCmd() *cobra.Command {
 	var (
 		tags       []string
@@ -155,20 +137,16 @@ func newBuildCmd() *cobra.Command {
 				dockerfile = filepath.Join(contextDir, "Dockerfile")
 			}
 
-			// Read and validate the Dockerfile.
 			if _, err := os.Stat(dockerfile); err != nil {
 				return fmt.Errorf("Dockerfile not found at %s", dockerfile)
 			}
 
-			// Determine the Dockerfile name relative to the context dir so the
-			// daemon knows which entry to look for inside the tar.
 			dfRel, err := filepath.Rel(contextDir, dockerfile)
 			if err != nil {
 				dfRel = filepath.Base(dockerfile)
 			}
 			dfRel = filepath.ToSlash(dfRel)
 
-			// Stream a tar of the context to a pipe so we don't buffer it all in RAM.
 			pr, pw := io.Pipe()
 
 			go func() {
@@ -213,14 +191,12 @@ func newBuildCmd() *cobra.Command {
 				pw.Close()
 			}()
 
-			// Build the query string.
 			q := url.Values{}
 			for _, t := range tags {
 				q.Add("t", t)
 			}
 			q.Set("dockerfile", dfRel)
 
-			// POST the tar to the daemon.
 			client := newClient()
 			resp, err := client.Post(
 				apiURL("/images/build?"+q.Encode()),
@@ -232,7 +208,6 @@ func newBuildCmd() *cobra.Command {
 			}
 			defer resp.Body.Close()
 
-			// Stream build output directly to stdout.
 			io.Copy(os.Stdout, resp.Body)
 			return nil
 		},
@@ -292,6 +267,7 @@ func newRunCmd() *cobra.Command {
 		ports   []string
 		volumes []string
 		detach  bool
+		rm      bool
 		tty     bool
 		stdin   bool
 		memory  string
@@ -305,7 +281,6 @@ func newRunCmd() *cobra.Command {
 			image := args[0]
 			containerCmd := args[1:]
 
-			// Parse port bindings (-p hostPort:containerPort).
 			portBindings := map[string][]map[string]string{}
 			for _, p := range ports {
 				parts := strings.SplitN(p, ":", 2)
@@ -319,11 +294,11 @@ func newRunCmd() *cobra.Command {
 			}
 
 			body := map[string]interface{}{
-				"Image":      image,
-				"Cmd":        containerCmd,
-				"Env":        env,
-				"Tty":        tty,
-				"OpenStdin":  stdin,
+				"Image":     image,
+				"Cmd":       containerCmd,
+				"Env":       env,
+				"Tty":       tty,
+				"OpenStdin": stdin,
 				"HostConfig": map[string]interface{}{
 					"PortBindings": portBindings,
 					"Binds":        volumes,
@@ -347,15 +322,12 @@ func newRunCmd() *cobra.Command {
 				return doPost("/containers/"+id+"/start", nil, nil)
 			}
 
-			// Start the container.
 			if err := doPost("/containers/"+id+"/start", nil, nil); err != nil {
 				return err
 			}
 
-			// Wait for the container to exit before reading logs.
 			doPost("/containers/"+id+"/wait", nil, nil)
 
-			// Print the captured stdout+stderr.
 			client := newClient()
 			resp, err := client.Get(apiURL("/containers/" + id + "/logs?stdout=1&stderr=1"))
 			if err != nil {
@@ -363,12 +335,19 @@ func newRunCmd() *cobra.Command {
 			}
 			defer resp.Body.Close()
 			io.Copy(os.Stdout, resp.Body)
+
+			if rm {
+				doDelete("/containers/" + id + "?force=0")
+			}
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Container name")
 	cmd.Flags().StringVar(&network, "network", "bridge", "Network to connect the container to")
+	cmd.Flags().BoolVar(&rm, "rm", false, "Automatically remove the container when it exits")
+
+	cmd.Flags().SetInterspersed(false)
 	cmd.Flags().StringArrayVarP(&env, "env", "e", nil, "Environment variables")
 	cmd.Flags().StringArrayVarP(&ports, "publish", "p", nil, "Port mappings host:container")
 	cmd.Flags().StringArrayVarP(&volumes, "volume", "v", nil, "Volume mounts")
@@ -551,8 +530,6 @@ func newRmiCmd() *cobra.Command {
 	}
 }
 
-// ── Network sub-commands ──────────────────────────────────────────────────────
-
 func newNetworkCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "network", Short: "Manage networks"}
 	cmd.AddCommand(
@@ -588,8 +565,6 @@ func newNetworkCmd() *cobra.Command {
 	)
 	return cmd
 }
-
-// ── Volume sub-commands ───────────────────────────────────────────────────────
 
 func newVolumeCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "volume", Short: "Manage volumes"}
@@ -627,8 +602,6 @@ func newVolumeCmd() *cobra.Command {
 	)
 	return cmd
 }
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 func humanSize(bytes int64) string {
 	const (

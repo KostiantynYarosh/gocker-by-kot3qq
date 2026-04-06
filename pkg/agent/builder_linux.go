@@ -19,32 +19,26 @@ import (
 	"github.com/wingocker/wingocker/internal/idgen"
 )
 
-// ─── Dockerfile parser ────────────────────────────────────────────────────────
-
 type dfInstruction struct {
-	Cmd  string // uppercase: FROM, RUN, COPY, ADD, ENV, …
+	Cmd  string
 	Args string
 }
 
-// parseDockerfile parses a Dockerfile into a list of instructions.
-// It handles line continuations (\), comments (#), and blank lines.
 func parseDockerfile(content string) ([]dfInstruction, error) {
 	var result []dfInstruction
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 
 	var cur strings.Builder
 	for _, line := range lines {
-		// If we're not in a continuation, strip leading whitespace for directive detection.
+
 		trimmed := strings.TrimSpace(line)
 
-		// Skip blank lines and comments when not continuing.
 		if cur.Len() == 0 {
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
 		}
 
-		// Line continuation.
 		if strings.HasSuffix(strings.TrimRight(line, " \t"), "\\") {
 			cur.WriteString(strings.TrimRight(line, " \t\\"))
 			cur.WriteString(" ")
@@ -70,8 +64,6 @@ func parseDockerfile(content string) ([]dfInstruction, error) {
 	return result, nil
 }
 
-// parseJSONOrShell interprets args as either a JSON array (exec form) or a
-// shell command string. Returns the command tokens and true if exec form.
 func parseJSONOrShell(args string) ([]string, bool) {
 	args = strings.TrimSpace(args)
 	if strings.HasPrefix(args, "[") {
@@ -83,13 +75,12 @@ func parseJSONOrShell(args string) ([]string, bool) {
 	return []string{"sh", "-c", args}, false
 }
 
-// parseEnvArgs handles both old-style `ENV KEY VALUE` and new-style `ENV K=V K2=V2`.
 func parseEnvArgs(args string) []string {
 	args = strings.TrimSpace(args)
 	if strings.Contains(args, "=") {
 		return splitQuotedFields(args)
 	}
-	// Old style: ENV KEY VALUE
+
 	parts := strings.SplitN(args, " ", 2)
 	if len(parts) == 2 {
 		return []string{parts[0] + "=" + strings.TrimSpace(parts[1])}
@@ -97,7 +88,6 @@ func parseEnvArgs(args string) []string {
 	return []string{args}
 }
 
-// splitQuotedFields splits on whitespace, respecting single and double quotes.
 func splitQuotedFields(s string) []string {
 	var result []string
 	var cur strings.Builder
@@ -132,8 +122,6 @@ func splitQuotedFields(s string) []string {
 	return result
 }
 
-// parseFrom extracts the image ref and optional alias from a FROM instruction.
-// e.g. "ubuntu:22.04 AS builder" → ("ubuntu:22.04", "builder")
 func parseFrom(args string) (ref, alias string) {
 	upper := strings.ToUpper(args)
 	if idx := strings.Index(upper, " AS "); idx >= 0 {
@@ -142,7 +130,6 @@ func parseFrom(args string) (ref, alias string) {
 	return strings.TrimSpace(args), ""
 }
 
-// substituteArgs replaces ${VAR} and $VAR references in s with values from args.
 func substituteArgs(s string, args map[string]string) string {
 	for k, v := range args {
 		s = strings.ReplaceAll(s, "${"+k+"}", v)
@@ -151,16 +138,12 @@ func substituteArgs(s string, args map[string]string) string {
 	return s
 }
 
-// ─── Builder ──────────────────────────────────────────────────────────────────
-
-// Builder executes a parsed Dockerfile step-by-step and produces a LocalImage.
 type Builder struct {
 	runner *Runner
 	images *ImageManager
-	out    io.Writer // streaming build log
+	out    io.Writer
 }
 
-// NewBuilder creates a Builder that writes progress to out.
 func NewBuilder(runner *Runner, images *ImageManager, out io.Writer) *Builder {
 	return &Builder{runner: runner, images: images, out: out}
 }
@@ -169,8 +152,6 @@ func (b *Builder) logf(format string, args ...interface{}) {
 	fmt.Fprintf(b.out, format, args...)
 }
 
-// Build parses dockerfileContent, runs every instruction against contextDir,
-// registers the resulting LocalImage, and returns it.
 func (b *Builder) Build(ctx context.Context, dockerfileContent, contextDir string, tags []string) (*LocalImage, error) {
 	instructions, err := parseDockerfile(dockerfileContent)
 	if err != nil {
@@ -180,8 +161,7 @@ func (b *Builder) Build(ctx context.Context, dockerfileContent, contextDir strin
 		return nil, fmt.Errorf("build: Dockerfile is empty")
 	}
 
-	// Current build state.
-	var currentLayers []string // ordered base→top
+	var currentLayers []string
 	var currentCfg ImageConfig
 	argValues := make(map[string]string)
 
@@ -224,7 +204,6 @@ func (b *Builder) Build(ctx context.Context, dockerfileContent, contextDir strin
 					argValues[key] = val
 				}
 			}
-			// ARG with no default is a no-op unless supplied at build time.
 
 		case "RUN":
 			cmd, _ := parseJSONOrShell(instr.Args)
@@ -285,7 +264,7 @@ func (b *Builder) Build(ctx context.Context, dockerfileContent, contextDir strin
 			b.logf(" ---> LABEL %s\n", instr.Args)
 
 		case "EXPOSE":
-			// Informational only — record in labels.
+
 			if currentCfg.Labels == nil {
 				currentCfg.Labels = make(map[string]string)
 			}
@@ -303,7 +282,6 @@ func (b *Builder) Build(ctx context.Context, dockerfileContent, contextDir strin
 		}
 	}
 
-	// Compute a unique image ID from config + layers + timestamp.
 	imageID, err := b.computeImageID(currentCfg, currentLayers)
 	if err != nil {
 		return nil, fmt.Errorf("build: compute image ID: %w", err)
@@ -340,10 +318,6 @@ func (b *Builder) Build(ctx context.Context, dockerfileContent, contextDir strin
 	return img, nil
 }
 
-// ─── RUN instruction ─────────────────────────────────────────────────────────
-
-// runStep creates a throw-away container from the current layers, executes cmd
-// inside it, commits the writable upper layer, then destroys the container.
 func (b *Builder) runStep(ctx context.Context, layers []string, cfg ImageConfig, cmd []string) (string, error) {
 	tempID := "build-" + idgen.NewID()[:20]
 	b.logf(" ---> Running in %s\n", tempID[:16])
@@ -358,47 +332,42 @@ func (b *Builder) runStep(ctx context.Context, layers []string, cfg ImageConfig,
 	}
 
 	if err := b.runner.Start(ctx, tempID); err != nil {
-		b.runner.Remove(ctx, tempID) //nolint
+		b.runner.Remove(ctx, tempID)
 		return "", fmt.Errorf("start build container: %w", err)
 	}
 
-	// Wait for the process to finish.
 	exitCode, err := b.runner.Wait(ctx, tempID)
 	if err != nil {
-		b.runner.Remove(ctx, tempID) //nolint
+		b.runner.Remove(ctx, tempID)
 		return "", fmt.Errorf("wait build container: %w", err)
 	}
 
-	// Stream captured output to the build log.
 	if rc, lerr := b.runner.Logs(tempID); lerr == nil {
-		io.Copy(b.out, rc) //nolint
+		io.Copy(b.out, rc)
 		rc.Close()
 	}
 
 	if exitCode != 0 {
-		b.runner.Remove(ctx, tempID) //nolint
+		b.runner.Remove(ctx, tempID)
 		return "", fmt.Errorf("command returned non-zero exit code %d", exitCode)
 	}
 
-	// Commit the container's writable layer before removing it.
 	rec, err := b.runner.State(tempID)
 	if err != nil {
-		b.runner.Remove(ctx, tempID) //nolint
+		b.runner.Remove(ctx, tempID)
 		return "", err
 	}
 	layerDir, err := b.commitUpper(rec.Overlay.UpperDir)
 	if err != nil {
-		b.runner.Remove(ctx, tempID) //nolint
+		b.runner.Remove(ctx, tempID)
 		return "", fmt.Errorf("commit layer: %w", err)
 	}
 
-	b.runner.Remove(ctx, tempID) //nolint
+	b.runner.Remove(ctx, tempID)
 	b.logf(" ---> %s\n", filepath.Base(layerDir)[:12])
 	return layerDir, nil
 }
 
-// createBuildContainer manually wires up the OCI bundle and overlayfs for a
-// build step without going through ImageManager (we already have layer dirs).
 func (b *Builder) createBuildContainer(id string, cmd, env []string, workDir, user string, lowerDirs []string) error {
 	containerDir := filepath.Join(b.runner.dataDir, "containers", id)
 	bundleDir := filepath.Join(containerDir, "bundle")
@@ -419,7 +388,7 @@ func (b *Builder) createBuildContainer(id string, cmd, env []string, workDir, us
 			return fmt.Errorf("overlay: %w", err)
 		}
 	} else {
-		// FROM scratch: empty root filesystem.
+
 		merged := filepath.Join(overlayDir, "merged")
 		upper := filepath.Join(overlayDir, "upper")
 		work := filepath.Join(overlayDir, "work")
@@ -464,10 +433,8 @@ func (b *Builder) createBuildContainer(id string, cmd, env []string, workDir, us
 	return nil
 }
 
-// commitUpper copies the contents of the overlay upper directory into a new
-// layer directory under images/layers/ and returns the layer directory path.
 func (b *Builder) commitUpper(upperDir string) (string, error) {
-	// Use a random ID — content-addressability is a nice-to-have, not required.
+
 	layerID := idgen.NewID()
 	layerDir := filepath.Join(b.runner.dataDir, "images", "layers", layerID)
 
@@ -482,14 +449,9 @@ func (b *Builder) commitUpper(upperDir string) (string, error) {
 	return layerDir, nil
 }
 
-// ─── COPY / ADD instruction ───────────────────────────────────────────────────
-
-// copyStep handles COPY and ADD. It creates a new layer directory and copies
-// (or extracts) sources from contextDir into it.
 func (b *Builder) copyStep(instrCmd, args, contextDir string) (string, error) {
 	parts := strings.Fields(args)
 
-	// Strip option flags (e.g. --chown=..., --from=...).
 	i := 0
 	for i < len(parts) && strings.HasPrefix(parts[i], "--") {
 		i++
@@ -509,7 +471,6 @@ func (b *Builder) copyStep(instrCmd, args, contextDir string) (string, error) {
 		return "", err
 	}
 
-	// Resolve destination inside the layer.
 	layerDst := filepath.Join(layerDir, filepath.FromSlash(dst))
 	dstIsDir := strings.HasSuffix(dst, "/") || len(srcs) > 1
 	if dstIsDir {
@@ -527,7 +488,6 @@ func (b *Builder) copyStep(instrCmd, args, contextDir string) (string, error) {
 	for _, src := range srcs {
 		srcPath := filepath.Join(contextDir, filepath.FromSlash(src))
 
-		// ADD: auto-extract recognised archives.
 		if instrCmd == "ADD" && isTarFile(srcPath) {
 			f, err := os.Open(srcPath)
 			if err != nil {
@@ -572,10 +532,6 @@ func (b *Builder) copyStep(instrCmd, args, contextDir string) (string, error) {
 	return layerDir, nil
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-// computeImageID hashes the final config + layer list + current nanosecond so
-// every build produces a unique ID even with identical inputs.
 func (b *Builder) computeImageID(cfg ImageConfig, layers []string) (string, error) {
 	payload := struct {
 		Config ImageConfig
@@ -591,7 +547,6 @@ func (b *Builder) computeImageID(cfg ImageConfig, layers []string) (string, erro
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// copyDir recursively copies a directory tree from src to dst.
 func copyDir(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -638,7 +593,7 @@ func isTarFile(path string) bool {
 
 func dirSize(path string) int64 {
 	var total int64
-	filepath.Walk(path, func(_ string, info os.FileInfo, err error) error { //nolint
+	filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() {
 			total += info.Size()
 		}
@@ -647,7 +602,6 @@ func dirSize(path string) int64 {
 	return total
 }
 
-// tarDir writes a directory tree to a tar.Writer (used for hashing).
 func tarDir(srcDir string, tw *tar.Writer) error {
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -681,5 +635,4 @@ func tarDir(srcDir string, tw *tar.Writer) error {
 	})
 }
 
-// ensure tarDir is referenced (used if we add content-hash layer IDs later).
 var _ = tarDir

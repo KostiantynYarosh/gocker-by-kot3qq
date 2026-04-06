@@ -16,7 +16,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// flushWriter wraps an http.ResponseWriter and flushes after every Write.
 type flushWriter struct {
 	w http.ResponseWriter
 	f http.Flusher
@@ -38,8 +37,6 @@ func (fw *flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Server is the HTTP server running inside WSL2.
-// The Windows daemon connects to it via the Unix socket.
 type Server struct {
 	images *ImageManager
 	runner *Runner
@@ -48,26 +45,21 @@ type Server struct {
 	srv    *http.Server
 }
 
-// NewServer wires up all HTTP routes and returns a ready-to-serve Server.
 func NewServer(images *ImageManager, runner *Runner, netMgr *NetManager, log *logrus.Logger) *Server {
 	s := &Server{images: images, runner: runner, netMgr: netMgr, log: log}
 
 	mux := http.NewServeMux()
 
-	// Agent info.
 	mux.HandleFunc("GET /agent/info", s.handleInfo)
 
-	// Images.
 	mux.HandleFunc("GET /images", s.handleImageList)
 	mux.HandleFunc("POST /images/pull", s.handleImagePull)
 	mux.HandleFunc("POST /images/build", s.handleImageBuild)
 	mux.HandleFunc("DELETE /images/{ref}", s.handleImageRemove)
 
-	// Networks.
 	mux.HandleFunc("POST /networks/create", s.handleNetworkCreate)
 	mux.HandleFunc("DELETE /networks/{id}", s.handleNetworkRemove)
 
-	// Containers.
 	mux.HandleFunc("POST /containers/create", s.handleContainerCreate)
 	mux.HandleFunc("POST /containers/{id}/start", s.handleContainerStart)
 	mux.HandleFunc("GET /containers/{id}/wait", s.handleContainerWait)
@@ -83,7 +75,6 @@ func NewServer(images *ImageManager, runner *Runner, netMgr *NetManager, log *lo
 	return s
 }
 
-// ListenAndServe starts the Unix socket listener and serves HTTP.
 func (s *Server) ListenAndServe(socketPath string) error {
 	os.Remove(socketPath)
 	l, err := net.Listen("unix", socketPath)
@@ -97,9 +88,6 @@ func (s *Server) ListenAndServe(socketPath string) error {
 	return s.srv.Serve(l)
 }
 
-// ListenAndServeTCP starts a TCP listener on addr (e.g. ":2376") and serves HTTP.
-// WSL2 auto-forwards TCP ports to the Windows host, so the Windows daemon can
-// reach the agent at http://localhost:2376 without AF_UNIX UNC path issues.
 func (s *Server) ListenAndServeTCP(addr string) error {
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -109,12 +97,9 @@ func (s *Server) ListenAndServeTCP(addr string) error {
 	return s.srv.Serve(l)
 }
 
-// Shutdown gracefully stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.srv.Shutdown(ctx)
 }
-
-// ─── Handlers ─────────────────────────────────────────────────────────────────
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, AgentInfo{
@@ -159,17 +144,14 @@ func (s *Server) handleImagePull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
-	// Parse tags from ?t=name:tag (repeatable).
+
 	tags := r.URL.Query()["t"]
 
-	// The request body is a tar archive of the build context.
-	// The Dockerfile path within the context is passed as ?dockerfile=… (default "Dockerfile").
 	dockerfilePath := r.URL.Query().Get("dockerfile")
 	if dockerfilePath == "" {
 		dockerfilePath = "Dockerfile"
 	}
 
-	// Extract the build context tar into a temp directory.
 	contextDir, err := os.MkdirTemp("", "wingocker-build-ctx-")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "build: create context dir: "+err.Error())
@@ -182,7 +164,6 @@ func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read Dockerfile from extracted context.
 	dfPath := contextDir + "/" + dockerfilePath
 	dfBytes, err := os.ReadFile(dfPath)
 	if err != nil {
@@ -190,7 +171,6 @@ func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Stream build output back as plain text, flushing every line.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
@@ -200,12 +180,11 @@ func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
 	img, err := builder.Build(r.Context(), string(dfBytes), contextDir, tags)
 	if err != nil {
 		fmt.Fprintf(fw, "ERROR: %s\n", err.Error())
-		// Write a sentinel so the client knows the build failed.
+
 		json.NewEncoder(fw).Encode(map[string]string{"error": err.Error()})
 		return
 	}
 
-	// Write the final summary JSON line so the daemon can register the image.
 	json.NewEncoder(fw).Encode(BuildSummary{
 		ImageID:  img.ID,
 		RepoTags: img.RepoTags,
@@ -375,8 +354,6 @@ func (s *Server) handleContainerExec(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, ContainerState{ID: id, ExitCode: exitCode})
 }
-
-// ─── Shared helpers ───────────────────────────────────────────────────────────
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")

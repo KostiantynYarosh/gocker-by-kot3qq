@@ -1,6 +1,3 @@
-// Package api provides the HTTP REST server that the CLI communicates with.
-// The API is broadly compatible with the Docker Engine API v1.41.
-// On Windows, communication happens over a Named Pipe instead of a Unix socket.
 package api
 
 import (
@@ -20,19 +17,15 @@ import (
 )
 
 const (
-	// PipeName is the Windows Named Pipe the daemon listens on.
-	// Equivalent to /var/run/docker.sock on Linux.
 	PipeName = `\\.\pipe\wingocker`
 )
 
-// Server is the HTTP API server.
 type Server struct {
 	mux        *http.ServeMux
 	httpServer *http.Server
 	log        *logrus.Logger
 }
 
-// Dependencies groups all the manager dependencies the server needs.
 type Dependencies struct {
 	Containers *container.Manager
 	Images     *image.Store
@@ -42,7 +35,6 @@ type Dependencies struct {
 	Runtime    runtime.Runtime
 }
 
-// NewServer creates and configures the HTTP server with all routes.
 func NewServer(deps Dependencies, log *logrus.Logger) *Server {
 	mux := http.NewServeMux()
 	s := &Server{mux: mux, log: log}
@@ -56,13 +48,11 @@ func NewServer(deps Dependencies, log *logrus.Logger) *Server {
 		Runtime:    deps.Runtime,
 	}, log)
 
-	// ── System ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /_ping", h.Ping)
 	mux.HandleFunc("GET /v1.41/_ping", h.Ping)
 	mux.HandleFunc("GET /v1.41/info", h.Info)
 	mux.HandleFunc("GET /v1.41/version", h.Version)
 
-	// ── Containers ──────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1.41/containers/json", h.ContainerList)
 	mux.HandleFunc("POST /v1.41/containers/create", h.ContainerCreate)
 	mux.HandleFunc("GET /v1.41/containers/{id}/json", h.ContainerInspect)
@@ -76,20 +66,17 @@ func NewServer(deps Dependencies, log *logrus.Logger) *Server {
 	mux.HandleFunc("POST /v1.41/containers/{id}/exec", h.ContainerExecCreate)
 	mux.HandleFunc("POST /v1.41/exec/{id}/start", h.ContainerExecStart)
 
-	// ── Images ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1.41/images/json", h.ImageList)
 	mux.HandleFunc("POST /v1.41/images/create", h.ImagePull)
 	mux.HandleFunc("POST /v1.41/images/build", h.ImageBuild)
 	mux.HandleFunc("GET /v1.41/images/{name}/json", h.ImageInspect)
 	mux.HandleFunc("DELETE /v1.41/images/{name}", h.ImageRemove)
 
-	// ── Networks ─────────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1.41/networks", h.NetworkList)
 	mux.HandleFunc("POST /v1.41/networks/create", h.NetworkCreate)
 	mux.HandleFunc("GET /v1.41/networks/{id}", h.NetworkInspect)
 	mux.HandleFunc("DELETE /v1.41/networks/{id}", h.NetworkRemove)
 
-	// ── Volumes ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1.41/volumes", h.VolumeList)
 	mux.HandleFunc("POST /v1.41/volumes/create", h.VolumeCreate)
 	mux.HandleFunc("GET /v1.41/volumes/{name}", h.VolumeInspect)
@@ -102,7 +89,6 @@ func NewServer(deps Dependencies, log *logrus.Logger) *Server {
 	return s
 }
 
-// ListenAndServe starts the Named Pipe listener and serves HTTP.
 func (s *Server) ListenAndServe() error {
 	l, err := winio.ListenPipe(PipeName, &winio.PipeConfig{
 		SecurityDescriptor: "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)",
@@ -118,7 +104,6 @@ func (s *Server) ListenAndServe() error {
 	return s.httpServer.Serve(l)
 }
 
-// ListenTCP starts a plain TCP listener (useful for testing without Named Pipes).
 func (s *Server) ListenTCP(addr string) error {
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -128,12 +113,10 @@ func (s *Server) ListenTCP(addr string) error {
 	return s.httpServer.Serve(l)
 }
 
-// Shutdown gracefully stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// logging is a simple request-logging middleware.
 func logging(next http.Handler, log *logrus.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.WithFields(logrus.Fields{
