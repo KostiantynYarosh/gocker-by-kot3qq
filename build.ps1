@@ -1,4 +1,4 @@
-# build.ps1 — wingocker build script for PowerShell
+# build.ps1 - wingocker build script for PowerShell
 # Usage: .\build.ps1
 
 $ErrorActionPreference = "Stop"
@@ -14,7 +14,7 @@ New-Item -Force -ItemType Directory $BinDir | Out-Null
 New-Item -Force -ItemType Directory $EmbedDir | Out-Null
 
 # 2. Build Daemon (Windows)
-# -H windowsgui: no console window — daemon runs silently in the background
+# -H windowsgui: no console window - daemon runs silently in the background
 Step "Building wingockerd.exe (Windows daemon)..."
 go build -ldflags="-s -w -H windowsgui" -o "$BinDir\wingockerd.exe" .\cmd\wingockerd
 if ($LASTEXITCODE -ne 0) { Fail "wingockerd.exe build failed" }
